@@ -14,7 +14,7 @@ PLACEHOLDER_SECRETS = {
 
 class Settings(BaseSettings):
     APP_ENV: Literal["development", "test", "production"] = "development"
-    MONGODB_URL: str = "mongodb://localhost:27017"
+    MONGODB_URL: str = "mongodb://127.0.0.1:27017"
     MONGODB_DB_NAME: str = "todolist_db"
     SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"

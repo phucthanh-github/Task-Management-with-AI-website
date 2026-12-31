@@ -8,7 +8,7 @@
 - **Giao diện mới** dùng nền sáng, xanh ngọc đậm và điểm nhấn vàng. Bảng công việc và trợ lý AI chuyển từ hai cột sang một cột khi màn hình rộng tối đa 930 px. Xem [hướng dẫn UI/UX](#uiux) trước khi sửa bố cục.
 - **Trước khi sửa**, chạy `git status --short --branch`, `git log -1 --oneline` và `git diff`. Kiểm tra cả `git diff --cached` và các tệp có dấu `??` để giữ lại thay đổi đang làm.
 - **Quyền truy cập nằm ở máy chủ.** Dùng chung [dịch vụ dự án](../backend/app/services/project_service.py) và [dịch vụ công việc](../backend/app/services/todo_service.py) cho cả API lẫn chat. Trong `todos`, `user_id` là **người thực hiện**, `created_by` là **người tạo**. Người đang gửi yêu cầu được xác định từ JWT.
-- **Giữ riêng dữ liệu.** `todolist_demo` là dữ liệu thử nghiệm đã nạp trên máy này. `todolist_db` là tên mặc định khi chạy thông thường. Kiểm thử tích hợp tự tạo cơ sở dữ liệu tạm. Không dùng dữ liệu của người dùng để chạy thử thao tác ghi hoặc xóa.
+- **MongoDB cục bộ.** FastAPI mặc định dùng `todolist_db`, nơi có cả dữ liệu người dùng và dữ liệu mẫu trên máy này. `start-demo.ps1` dùng riêng `todolist_demo`. Kiểm thử tích hợp tự tạo cơ sở dữ liệu tạm. Xem [cấu hình và dữ liệu mẫu](#mongodb-cục-bộ) trước khi ghi hoặc xóa dữ liệu.
 - **Mốc kiểm chứng gần nhất** gồm 52 kiểm thử backend và 18 kiểm thử giao diện đạt. ESLint và Vite build thành công. Playwright dùng API và Google Identity Services mô phỏng. Xem [cách chạy lại](#kiểm-thử-và-giới-hạn-hiện-tại).
 
 ## Các thay đổi cần biết khi nâng cấp
@@ -92,6 +92,26 @@ Ví dụ người quản lý gửi `Giao việc Báo cáo cho ten@gmail.com tron
 2. Khi bấm **Gửi lời mời**, giao diện gửi lệnh `Mời <email>`. Máy chủ kiểm tra lệnh, email và quyền quản lý trước khi gửi. Cả giao diện và chat dùng chung `invite_member`. Kiểm tra trường hợp trùng địa chỉ, không có dự án hoặc người gửi chỉ là thành viên.
 3. Khi người nhận mở liên kết, `App.jsx` đọc `#invite=` và giữ lời mời qua bước đăng nhập. Xem trước chỉ trả tên dự án. Thử đổi tài khoản, xác nhận bằng đúng email rồi kiểm tra liên kết cũ không còn dùng được. Không ghi liên kết thật vào log, ảnh chụp hoặc tài liệu.
 
+## MongoDB cục bộ
+
+Ứng dụng dùng MongoDB Community trên máy và không cần tài khoản Atlas. [Cấu hình mặc định](../backend/app/config.py) và [tệp mẫu](../backend/.env.example) dùng cùng hai giá trị sau. Nếu `backend/.env` vẫn trỏ tới Atlas, cập nhật hai dòng này và khởi động lại FastAPI. Biến môi trường của tiến trình được ưu tiên hơn tệp `.env`.
+
+```dotenv
+MONGODB_URL=mongodb://127.0.0.1:27017
+MONGODB_DB_NAME=todolist_db
+```
+
+| Cách chạy | Cơ sở dữ liệu | Dữ liệu trên máy này |
+| --- | --- | --- |
+| Chạy FastAPI trực tiếp | `todolist_db` | Giữ nguyên 25 bản ghi cũ và bổ sung dữ liệu mẫu mới ngày 31/12/2026. |
+| Chạy [start-demo.ps1](../start-demo.ps1) | `todolist_demo` | Bộ dùng thử riêng, ban đầu có 5 tài khoản, 3 dự án, 21 việc nhóm và 5 việc cá nhân. Tập lệnh tắt gửi thư thật. |
+
+**Dữ liệu mới trong `todolist_db`** được tạo theo cấu trúc ứng dụng, không sao chép từ Atlas. Bộ mẫu gồm 5 tài khoản, 3 dự án, 21 việc nhóm, 13 việc cá nhân và 40 tin nhắn. Các công việc có đủ bốn trạng thái và được đặt `reminded=true` khi nạp để tránh gửi thư nhắc hạn. Đổi hạn hoặc giao lại việc có thể bật lại nhắc hạn.
+
+- Minh quản lý **Website bán hàng** (8 việc) và **Ứng dụng giao hàng** (7 việc). Lan quản lý **Chiến dịch Tết** (6 việc). An là thành viên của cả ba dự án.
+- Đã kiểm tra đăng nhập và lịch sử chat qua API. Trong **Website bán hàng**, Minh xem được 8 việc ở chế độ **Cả nhóm**. API trả `403` khi An yêu cầu cùng chế độ.
+- Mã nguồn không kèm dữ liệu MongoDB. Khởi động ứng dụng không tự nạp dữ liệu mẫu. Giữ `backend/.env`, tệp đăng nhập mẫu trong `secrets/` và bản sao lưu trong `mongodb/` ngoài Git. Dùng cơ sở dữ liệu tạm khi kiểm thử thao tác ghi hoặc xóa.
+
 ## Chạy dự án trên máy này
 
 Từ thư mục gốc, kiểm tra MongoDB và các cổng trước khi mở thêm tiến trình.
@@ -102,18 +122,15 @@ netstat -ano | Select-String ':(5173|8000|27017)\s+.*LISTENING'
 ```
 
 - **Dùng thử** · Nếu cổng `5173` và `8000` trống, chạy `.\start-demo.ps1`. Mở [giao diện](http://127.0.0.1:5173/) và [API](http://127.0.0.1:8000/). [Tập lệnh](../start-demo.ps1) dùng MongoDB cục bộ trên cổng `27017`, tắt gửi email thật, tạo khóa JWT mới mỗi lần chạy và giữ nguyên `.env`. Cần đăng nhập lại sau khi khởi động lại.
-- **Dữ liệu mẫu** · Ban đầu có 5 tài khoản, 21 việc dự án và 5 việc riêng. Minh quản lý **Website bán hàng** và **Ứng dụng giao hàng**, là thành viên **Chiến dịch Tết** do Lan quản lý. An tham gia cả ba dự án. Linh và Huy mỗi người tham gia hai dự án. Tập lệnh không nạp lại dữ liệu. Trên máy mới, tạo tài khoản thử riêng hoặc dùng bộ kiểm thử tích hợp.
 - **Phát triển** · Nếu chưa có thư viện, tạo `backend\venv` bằng `python -m venv backend\venv`, chạy `.\backend\venv\Scripts\python.exe -m pip install -r backend\requirements.txt` và `npm ci --prefix frontend`. Dùng [mẫu máy chủ](../backend/.env.example) và [mẫu giao diện](../frontend/.env.example) cho tệp `.env` chưa tồn tại. Máy đã kiểm thử dùng Python 3.14 và Node.js 24.
 
-**Phiên chạy cục bộ đã kiểm chứng** dùng `todolist_db` trên MongoDB cục bộ. Lần kiểm tra gần nhất, DNS không phân giải được địa chỉ Atlas trong `.env`. Các biến bên dưới chỉ thay đổi trong cửa sổ PowerShell hiện tại. Bỏ hai dòng `MONGODB_*` nếu muốn dùng kết nối đã cấu hình và kiểm tra lại trước khi chạy. Không bật SMTP thật trên dữ liệu mẫu.
+**Chạy với `todolist_db`** · Dừng bản dùng thử nếu đang chạy. Không bật SMTP thật khi thử với dữ liệu mẫu.
 
 Mở hai cửa sổ PowerShell từ thư mục gốc khi các cổng còn trống. Truy cập [http://localhost:5173](http://localhost:5173/) để khớp origin của Google Sign-In. Liên kết mời dùng `localhost` chỉ hoạt động trên máy chạy ứng dụng. Khi triển khai cho máy khác, cấu hình địa chỉ HTTPS truy cập được cho giao diện, API, CORS và Google.
 
 ```powershell
 # Cửa sổ 1
 cd backend
-$env:MONGODB_URL = 'mongodb://127.0.0.1:27017'
-$env:MONGODB_DB_NAME = 'todolist_db'
 $env:FRONTEND_URL = 'http://localhost:5173'
 .\venv\Scripts\python.exe -B -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```

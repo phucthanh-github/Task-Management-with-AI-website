@@ -42,7 +42,7 @@ Nếu ứng dụng đang chạy, mở [ToDoList AI](http://127.0.0.1:5173/) và 
 
 - Dùng Git để lấy mã nguồn nếu bạn chưa có bản sao dự án.
 - Nên dùng Python 3.10 trở lên và Node.js 24 kèm npm. Bản dùng thử đã chạy với Python 3.14 và Node.js 24.
-- Cài [MongoDB Community](https://www.mongodb.com/try/download/community) trên máy hoặc tạo cơ sở dữ liệu trên [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register). Tập lệnh `start-demo.ps1` chỉ dùng MongoDB cục bộ.
+- Cài [MongoDB Community](https://www.mongodb.com/try/download/community) trên máy và khởi động dịch vụ MongoDB trên cổng `27017`.
 
 ### Cài thư viện và tạo tệp cấu hình
 
@@ -72,7 +72,12 @@ cp -n frontend/.env.example frontend/.env
 
 ### Chạy với cấu hình của bạn
 
-Bản chạy thông thường đọc cấu hình từ `.env` và mặc định dùng cơ sở dữ liệu `todolist_db`. Nếu dùng Atlas, hãy tạo tài khoản truy cập cơ sở dữ liệu, cho phép địa chỉ IP của máy chủ và đặt chuỗi kết nối vào `MONGODB_URL` trong `backend/.env`.
+Bản chạy thông thường dùng cơ sở dữ liệu `todolist_db` trên máy. Nếu đã có tệp `backend/.env`, hãy kiểm tra hai dòng sau và khởi động lại API sau khi sửa. Việc đổi địa chỉ kết nối không tự sao chép dữ liệu từ máy chủ cũ.
+
+```dotenv
+MONGODB_URL=mongodb://127.0.0.1:27017
+MONGODB_DB_NAME=todolist_db
+```
 
 Mở hai cửa sổ dòng lệnh tại thư mục gốc. Nếu đang chạy bản dùng thử, hãy dừng bản đó trước để tránh trùng cổng.
 
@@ -153,7 +158,7 @@ Giữ các tệp `.env` trên máy của bạn và không đưa chúng vào Git.
 | Biến | Ý nghĩa |
 | --- | --- |
 | `APP_ENV` | Chọn `development`, `test` hoặc `production`. |
-| `MONGODB_URL`, `MONGODB_DB_NAME` | Địa chỉ kết nối và tên cơ sở dữ liệu. Mặc định là `mongodb://localhost:27017` và `todolist_db`. |
+| `MONGODB_URL`, `MONGODB_DB_NAME` | Địa chỉ kết nối và tên cơ sở dữ liệu. Mặc định là `mongodb://127.0.0.1:27017` và `todolist_db`. |
 | `SECRET_KEY`, `ALGORITHM` | Khóa và thuật toán ký JWT. Thuật toán mặc định là `HS256`. Khi triển khai, tạo khóa ngẫu nhiên riêng dài ít nhất 32 ký tự, có thể dùng `openssl rand -hex 32`. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Thời hạn của mã truy cập, mặc định 60 phút. |
 | `FRONTEND_URL`, `CORS_ALLOWED_ORIGINS` | Địa chỉ giao diện chính và danh sách địa chỉ được phép gọi API, phân cách bằng dấu phẩy. Ghi đủ giao thức, tên máy và cổng. |
