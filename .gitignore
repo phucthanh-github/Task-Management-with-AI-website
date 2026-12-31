@@ -126,6 +126,10 @@ tmp/
 temp/
 *.tmp
 
+# Local agent instructions and phase handoff notes
+/docs/**/[Aa][Gg][Ee][Nn][Tt]*.md
+/docs/**/phase-*.md
+
 # Sensitive data
 *.key
 *.pem
