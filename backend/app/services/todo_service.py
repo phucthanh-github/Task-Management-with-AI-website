@@ -4,6 +4,24 @@ from fastapi import HTTPException, status
 
 from ..models import TodoCreate, TodoUpdate, serialize_doc
 from ..utils import utc_now, make_utc, encode_cursor, decode_cursor
+from .project_service import require_project, check_assignee
+
+
+async def task_scope(db, user_id, project_id=None, *, team=False, writing=False):
+    """Only a verified manager may expand a query beyond their own assignee ID."""
+    query = {"user_id": user_id}
+    project = None
+    if project_id is not None and project_id != "personal":
+        project = await require_project(db, user_id, project_id, manager=team)
+        if team or (writing and project["role"] == "manager"):
+            query = {}
+        query["project_id"] = project["id"]
+    elif team:
+        raise HTTPException(400, "Hãy chọn dự án để xem công việc cả nhóm.")
+    elif project_id == "personal":
+        query["project_id"] = None  # also matches legacy documents
+    return query, project
+
 
 class TodoService:
     @staticmethod
@@ -14,7 +32,9 @@ class TodoService:
         cursor: Optional[str] = None,
         status_filter: Optional[str] = None,
         sort: str = "created_at",
-        order: str = "desc"
+        order: str = "desc",
+        project_id: Optional[str] = None,
+        team: bool = False,
     ) -> dict:
         """
         Pure read-only query fetching paginated todos owned by user_id.
@@ -58,8 +78,7 @@ class TodoService:
 
         sort_dir = -1 if clean_order == "desc" else 1
 
-        # Base query scoped by user_id
-        query = {"user_id": user_id}
+        query, _ = await task_scope(db, user_id, project_id, team=team)
         if clean_status:
             query["status"] = clean_status
 
@@ -96,6 +115,7 @@ class TodoService:
                         cursor_clause = {
                             "$or": [
                                 {"deadline": {"$lt": cursor_v}},
+                                {"deadline": None},
                                 {"deadline": cursor_v, "_id": {"$lt": cursor_obj_id}}
                             ]
                         }
@@ -146,11 +166,23 @@ class TodoService:
 
     @staticmethod
     async def create_todo(db, user_id: str, todo_in: TodoCreate) -> dict:
+        assignee_id = user_id
+        project_id = None
+        if todo_in.project_id is not None:
+            project = await require_project(db, user_id, todo_in.project_id)
+            project_id = project["id"]
+            if todo_in.assignee_id is not None:
+                check_assignee(project, user_id, todo_in.assignee_id)
+                assignee_id = todo_in.assignee_id
+        elif todo_in.assignee_id is not None:
+            raise HTTPException(400, "Hãy chọn dự án trước khi giao việc.")
         deadline_utc = make_utc(todo_in.deadline)
         now = utc_now()
             
         new_todo = {
-            "user_id": user_id,
+            "user_id": assignee_id,
+            "created_by": user_id,
+            "project_id": project_id,
             "title": todo_in.title.strip(),
             "description": todo_in.description.strip() if todo_in.description else "",
             "status": "pending",
@@ -161,21 +193,33 @@ class TodoService:
         }
         
         result = await db.todos.insert_one(new_todo)
-        created_todo = await db.todos.find_one({"_id": result.inserted_id, "user_id": user_id})
-        return serialize_doc(created_todo)
+        return serialize_doc({**new_todo, "_id": result.inserted_id})
 
     @staticmethod
-    async def update_todo(db, user_id: str, todo_id: str, todo_in: TodoUpdate) -> dict:
+    async def update_todo(db, user_id: str, todo_id: str, todo_in: TodoUpdate, project_id=None) -> dict:
         try:
             obj_id = ObjectId(todo_id)
         except Exception:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Mã công việc không hợp lệ")
             
-        todo = await db.todos.find_one({"_id": obj_id, "user_id": user_id})
+        query, project = await task_scope(db, user_id, project_id, writing=True)
+        query["_id"] = obj_id
+        todo = await db.todos.find_one(query)
         if not todo:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy công việc")
-            
+
+        if todo.get("project_id") and not project:
+            project = await require_project(db, user_id, todo["project_id"])
+        if project and project["role"] != "manager" and todo.get("created_by") != user_id:
+            if todo_in.model_fields_set - {"status"}:
+                raise HTTPException(403, "Bạn chỉ có thể cập nhật trạng thái công việc được giao.")
         update_data = {}
+        if "assignee_id" in todo_in.model_fields_set:
+            if not project or project["role"] != "manager":
+                raise HTTPException(403, "Chỉ quản lý dự án mới có thể giao lại công việc.")
+            check_assignee(project, user_id, todo_in.assignee_id)
+            if todo_in.assignee_id != todo["user_id"]:
+                update_data.update(user_id=todo_in.assignee_id, reminded=False)
         
         # Title validation: if provided, trimmed string must not be empty
         if todo_in.title is not None:
@@ -199,27 +243,36 @@ class TodoService:
         if "deadline" in fields_set or todo_in.deadline is not None:
             new_deadline = make_utc(todo_in.deadline) if todo_in.deadline else None
             update_data["deadline"] = new_deadline
-            update_data["reminded"] = False
+            if new_deadline != make_utc(todo.get("deadline")):
+                update_data["reminded"] = False
 
         if update_data:
             now = utc_now()
             update_data["updated_at"] = now
-            await db.todos.update_one(
-                {"_id": obj_id, "user_id": user_id},
-                {"$set": update_data}
-            )
-            
-        updated_todo = await db.todos.find_one({"_id": obj_id, "user_id": user_id})
+            update = {"$set": update_data}
+            if "reminded" in update_data:
+                update["$unset"] = {"reminder_lock_until": ""}
+            result = await db.todos.update_one(query, update)
+            if not result.matched_count:
+                raise HTTPException(404, "Không tìm thấy công việc")
+
+        updated_todo = await db.todos.find_one(query)
+        if not updated_todo:
+            raise HTTPException(404, "Không tìm thấy công việc")
         return serialize_doc(updated_todo)
 
     @staticmethod
-    async def delete_todo(db, user_id: str, todo_id: str) -> dict:
+    async def delete_todo(db, user_id: str, todo_id: str, project_id=None) -> dict:
         try:
             obj_id = ObjectId(todo_id)
         except Exception:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Mã công việc không hợp lệ")
             
-        result = await db.todos.delete_one({"_id": obj_id, "user_id": user_id})
+        query, project = await task_scope(db, user_id, project_id, writing=True)
+        query["_id"] = obj_id
+        if not project or project["role"] != "manager":
+            query["$or"] = [{"project_id": None}, {"created_by": user_id}]
+        result = await db.todos.delete_one(query)
         if result.deleted_count == 0:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy công việc cần xóa")
             

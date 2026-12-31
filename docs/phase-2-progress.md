@@ -1,5 +1,25 @@
 # Phase 2 Progress — Architecture & Data Integrity
 
+## Mốc triển khai không gian làm việc theo dự án
+
+Phần này ghi lại phiên bản ban đầu. Bản hiện tại dùng lời mời qua email có xác nhận, nhắc hạn trước 24 giờ và Groq cho chat tự do. Xem [AGENT.md](AGENT.md) để biết cấu hình, hợp đồng API và kết quả kiểm thử mới nhất.
+
+- `backend/app/routers/projects.py` và `services/project_service.py` quản lý dự án và thêm thành viên bằng email đã đăng ký. Người tạo là quản lý. MongoDB kiểm tra trùng thành viên ngay trong thao tác ghi.
+- `services/todo_service.py` dùng `user_id` làm người thực hiện và `created_by` làm người tạo. Chỉ quản lý đã xác thực mới có thể truy vấn hoặc sửa việc của người khác trong đúng dự án. Thành viên chỉ được cập nhật trạng thái việc được giao. Giao lại sẽ đặt lại cờ nhắc hạn.
+- `routers/chat.py` và `agent/` dùng chung dịch vụ với REST. Chat tách theo người và dự án. Lệnh nhanh dùng trực tiếp dữ liệu nội bộ. Câu lệnh tự do dùng mô hình khi có token. Danh tính và phạm vi dự án được xác định phía máy chủ.
+- `frontend/src/Projects.jsx`, `App.jsx` và `index.css` bổ sung điều hướng, vai trò, danh sách nhóm, chọn người thực hiện, bộ lọc nhóm và chat theo dự án.
+- Khởi động backend để tạo collection `projects` và ba chỉ mục bổ sung. Không cần chuyển đổi tài liệu cũ. Truy vấn `project_id=personal` khớp cả tài liệu không có trường này. Tham khảo hợp đồng API và lệnh chat trong README.
+- Tài khoản chỉ dùng Google không còn mật khẩu mặc định dùng chung. Không cần sửa dữ liệu tài khoản. Khi đăng xuất, giao diện xóa thông tin đăng nhập và cấu hình token đang nhập.
+
+### Kết quả xác minh
+
+- Tại `backend`, chạy `.\venv\Scripts\python.exe -B -m pytest -q --disable-warnings --tb=short`. Cả 27 kiểm thử đều đạt, bao gồm 3 kiểm thử tích hợp có MongoDB cục bộ. Mỗi kiểm thử tạo và dọn một cơ sở dữ liệu riêng.
+- Tại `frontend`, chạy `npm run lint` và `npm run build` thành công.
+- Trình duyệt đã kiểm tra quản lý tạo dự án, thêm thành viên và giao việc. Đăng nhập bằng tài khoản thành viên, hoàn thành việc qua chat và kiểm tra tiến độ. Chuyển về Cá nhân để xác nhận tách lịch sử và công việc.
+- Chưa gọi Hugging Face thật. Kiểm thử dùng phản hồi mô phỏng đối với mô hình và chạy lệnh nhanh thực tế. Chat xét tối đa 100 việc gần nhất trong phạm vi yêu cầu. Người dùng đang mở trang có thể dùng nút tải lại để nhận thay đổi từ người khác.
+
+Các mục dưới đây ghi lại các phiên bản trước khi có phân quyền dự án.
+
 ## 1. Tiến độ Phase 2.1 — MongoDB Indexes & Data Integrity
 
 ### Mục tiêu đã hoàn thành

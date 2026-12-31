@@ -105,15 +105,36 @@ def test_input_validation_title_and_message():
     with pytest.raises(ValidationError):
         ChatMessagePayload(message="x" * 2001)
 
-def test_google_login_rejects_empty_or_invalid_token():
+def test_google_login_rejects_empty_or_invalid_token(monkeypatch):
     """Google login route should reject empty/invalid token without leaking raw stacktrace."""
+    from app.routers.google import id_token
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "123.apps.googleusercontent.com")
+    verify = MagicMock(side_effect=ValueError("sensitive verifier details"))
+    monkeypatch.setattr(id_token, "verify_oauth2_token", verify)
     client = TestClient(app)
+    assert client.post("/api/auth/google-login", json={"token": " "}).status_code == 400
+    verify.assert_not_called()
     response = client.post("/api/auth/google-login", json={"token": "invalid_fake_token"})
     assert response.status_code == 400
     detail = response.json().get("detail", "")
     assert "Google ID Token" in detail
     assert "Traceback" not in detail
     assert "Exception" not in detail
+    assert "sensitive" not in detail
+
+def test_google_only_users_cannot_sign_in_with_placeholder(mock_db):
+    from app.models import LEGACY_GOOGLE_PLACEHOLDER
+    from app.auth import get_password_hash
+
+    client = TestClient(app)
+    email = "google-only@gmail.com"
+    for hashed_password in (None, get_password_hash(LEGACY_GOOGLE_PLACEHOLDER)):
+        mock_db.users.find_one.return_value = {"email": email, "hashed_password": hashed_password}
+        response = client.post("/api/auth/login", json={"email": email, "password": LEGACY_GOOGLE_PLACEHOLDER})
+        assert response.status_code == 401
+    with pytest.raises(ValidationError):
+        UserRegister(email=email, password=LEGACY_GOOGLE_PLACEHOLDER)
+
 
 def test_rate_limit_auth_endpoints():
     """Auth endpoint should enforce rate limiting (HTTP 429) on excessive requests."""

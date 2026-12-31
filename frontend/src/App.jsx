@@ -1,30 +1,52 @@
+import { Projects, Assignee, Invitation } from './Projects';
 import { useState, useEffect, useRef } from 'react';
-import { 
-  CheckCircle, 
-  Circle,
-  Trash2, 
-  Edit3,
-  Plus, 
-  Send, 
-  LogOut, 
-  Bot, 
-  User, 
-  AlertCircle, 
-  Clock, 
-  RefreshCw,
-  X,
-  MessageSquare,
-  Key
+import {
+  ArrowDownWideNarrow, ListChecks, LoaderCircle, LogOut, Plus, Send,
+  Info, Sparkles, Sunrise
 } from 'lucide-react';
+import { Auth, Brand, DeleteButton, Modal, Notice } from './Interface';
+import { Overview, Task } from './Tasks';
+import { statuses } from './statuses';
 
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+
+function invitationFromUrl() {
+  return new URLSearchParams(window.location.hash.slice(1)).get('invite');
+}
 
 function App() {
   // Authentication State
   const [token, setToken] = useState(localStorage.getItem('token') || '');
   const [user, setUser] = useState(null);
-  
+  const [invitation, setInvitation] = useState(invitationFromUrl);
+  useEffect(() => {
+    function readLink() {
+      setInvitation(invitationFromUrl());
+    }
+    window.addEventListener('hashchange', readLink);
+    return () => window.removeEventListener('hashchange', readLink);
+  }, []);
+
+  function dismissInvitation() {
+    window.history.replaceState(null, '', location.pathname + location.search);
+    setInvitation(null);
+  }
+
+  const [projects, setProjects] = useState([]);
+  const [projectId, setProjectId] = useState(null);
+  const [team, setTeam] = useState(false);
+  const [assignee, setAssignee] = useState('');
+  const [revision, setRevision] = useState(0);
+  const todoRequest = useRef(0);
+  const historyRequest = useRef(0);
+  const projectRequest = useRef(0);
+  const active = projects.find(p => p.id === projectId);
+  const workspace = projectId || 'personal';
+  const manager = active?.role === 'manager';
+  const statusOnly = todo => active && !manager && todo.created_by !== user?.id;
+  const refreshTasks = () => setRevision(n => n + 1);
+
   // App States
   const [todos, setTodos] = useState([]);
   const [todoNextCursor, setTodoNextCursor] = useState(null);
@@ -35,7 +57,7 @@ function App() {
   const [chatMessages, setChatMessages] = useState([]);
   const [chatNextCursor, setChatNextCursor] = useState(null);
   const [chatInput, setChatInput] = useState('');
-  
+
   // UI & Loading States
   const [loading, setLoading] = useState(false);
   const [loadingMoreTodos, setLoadingMoreTodos] = useState(false);
@@ -45,31 +67,42 @@ function App() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
 
-  // Hugging Face Token Settings States
-  const [googleLoaded, setGoogleLoaded] = useState(false);
-  const [showHFConfig, setShowHFConfig] = useState(false);
-  const [hfTokenInput, setHfTokenInput] = useState('');
-  const [hfMsg, setHfMsg] = useState('');
-  const [hfError, setHfError] = useState('');
+  const [showAssistantInfo, setShowAssistantInfo] = useState(false);
+  const [tokenError, setTokenError] = useState('');
 
   // Email/Password Authentication States
   const [authMode, setAuthMode] = useState('login');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  
+
   // Form States for Todo
   const [todoTitle, setTodoTitle] = useState('');
   const [todoDesc, setTodoDesc] = useState('');
   const [todoDeadline, setTodoDeadline] = useState('');
   const [currentEditTodo, setCurrentEditTodo] = useState(null);
-  
+
   // Chat scroll anchors & refs
+  const chatField = useRef(null);
+  const [saving, setSaving] = useState(false);
   const chatEndRef = useRef(null);
   const skipAutoScrollRef = useRef(false);
 
-  const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || 'your_google_client_id_here';
-
   const handleLogout = () => {
+    setAuthMode('login');
+    setEmailInput('');
+    setPasswordInput('');
+    setTokenError('');
+    todoRequest.current++;
+    historyRequest.current++;
+    projectRequest.current++;
+    setProjects([]);
+    setProjectId(null);
+    setTeam(false);
+    setShowAddModal(false);
+    setShowEditModal(false);
+    setShowAssistantInfo(false);
+    setChatInput('');
+    setError('');
     setToken('');
     localStorage.removeItem('token');
     setUser(null);
@@ -96,9 +129,67 @@ function App() {
     }
   };
 
+  function selectProject(project, wholeTeam = false) {
+    const id = project?.id || null;
+    if (id !== projectId) {
+      historyRequest.current++;
+      setChatMessages([]);
+      setChatNextCursor(null);
+      setChatInput('');
+    }
+    todoRequest.current++;
+    setTodos([]);
+    setTodoNextCursor(null);
+    setProjectId(id);
+    setTeam(wholeTeam);
+    setFilter('all');
+    setError('');
+    refreshTasks();
+  }
+
+  async function fetchProjects() {
+    const request = ++projectRequest.current;
+    try {
+      const res = await fetch(`${API_URL}/api/projects`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (request !== projectRequest.current) return;
+      if (res.status === 401) return handleLogout();
+      if (!res.ok) throw new Error();
+      setProjects(data);
+    } catch {
+      if (request === projectRequest.current) setError('Không thể tải danh sách dự án.');
+    }
+  }
+
+  async function saveProject(action, value) {
+    const creating = action === 'create';
+    const operation = action === 'cancel' ? 'invitations/cancel' : 'members';
+    const path = creating ? 'projects' : `projects/${projectId}/${operation}`;
+    const res = await fetch(`${API_URL}/api/${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(creating ? { name: value } : { email: value })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Vui lòng kiểm tra tên dự án hoặc địa chỉ email.');
+    projectRequest.current++;
+    setProjects(prev => creating ? [data, ...prev] : prev.map(p => p.id === data.id ? data : p));
+    if (creating) selectProject(data);
+  }
+
+  function joinProject(project) {
+    projectRequest.current++;
+    setProjects(prev => [project, ...prev.filter(item => item.id !== project.id)]);
+    selectProject(project);
+    dismissInvitation();
+  }
+
   // API Call: Fetch Todos (with pagination, status filter, and sort allowlist)
   const fetchTodos = async (reset = true) => {
     if (!token) return;
+    const request = ++todoRequest.current;
     try {
       if (reset) {
         setLoading(true);
@@ -106,7 +197,7 @@ function App() {
         setLoadingMoreTodos(true);
       }
 
-      let url = `${API_URL}/api/todos?limit=10&sort=${sortField}&order=${sortOrder}`;
+      let url = `${API_URL}/api/todos?project_id=${workspace}&team=${team}&limit=10&sort=${sortField}&order=${sortOrder}`;
       if (filter !== 'all') {
         url += `&status=${filter}`;
       }
@@ -120,6 +211,7 @@ function App() {
 
       if (res.ok) {
         const data = await res.json();
+        if (request !== todoRequest.current) return;
         const newItems = data.items || (Array.isArray(data) ? data : []);
         const newCursor = data.next_cursor || null;
 
@@ -135,26 +227,29 @@ function App() {
         setTodoNextCursor(newCursor);
       } else {
         const data = await res.json();
-        setError(data.detail || 'Lỗi khi tải danh sách công việc');
+        if (request === todoRequest.current) setError(data.detail || 'Lỗi khi tải danh sách công việc');
       }
     } catch (err) {
       console.error("Error fetching todos:", err);
-      setError('Lỗi kết nối khi tải danh sách công việc');
+      if (request === todoRequest.current) setError('Lỗi kết nối khi tải danh sách công việc');
     } finally {
-      setLoading(false);
-      setLoadingMoreTodos(false);
+      if (request === todoRequest.current) {
+        setLoading(false);
+        setLoadingMoreTodos(false);
+      }
     }
   };
 
   // API Call: Fetch Chat History (with pagination & prepending older history)
   const fetchChatHistory = async (reset = true) => {
     if (!token) return;
+    const request = ++historyRequest.current;
     try {
       if (!reset) {
         setLoadingMoreChat(true);
       }
 
-      let url = `${API_URL}/api/chat/history?limit=10`;
+      let url = `${API_URL}/api/chat/history?project_id=${workspace}&limit=10`;
       if (!reset && chatNextCursor) {
         url += `&cursor=${encodeURIComponent(chatNextCursor)}`;
       }
@@ -165,6 +260,7 @@ function App() {
 
       if (res.ok) {
         const data = await res.json();
+        if (request !== historyRequest.current) return;
         const newItems = data.items || data.messages || [];
         const newCursor = data.next_cursor || null;
 
@@ -192,7 +288,8 @@ function App() {
       skipAutoScrollRef.current = false;
       return;
     }
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const history = chatEndRef.current?.parentElement;
+    if (history) history.scrollTop = history.scrollHeight;
   }, [chatMessages, chatLoading]);
 
   // Load User Details and Chat History upon authentication
@@ -204,9 +301,16 @@ function App() {
     localStorage.setItem('token', token);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchUserData();
-    fetchChatHistory(true);
+    fetchProjects();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    fetchChatHistory(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, workspace]);
 
   // Fetch / Refetch Todos when token, filter, sortField, or sortOrder changes
   useEffect(() => {
@@ -214,141 +318,45 @@ function App() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchTodos(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, filter, sortField, sortOrder]);
+  }, [token, filter, sortField, sortOrder, workspace, team, revision]);
 
-
-
-
-  // Initialize and render Google Login button
-  const handleGoogleCredentialResponse = async (response) => {
+  async function handleGoogleAuth(token, password) {
     setError('');
-    const idToken = response.credential;
     try {
       const res = await fetch(`${API_URL}/api/auth/google-login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: idToken })
+        body: JSON.stringify({ token, password })
       });
       const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.detail || 'Lỗi khi xác thực tài khoản Google');
+      if (res.status === 409 && data.detail?.code === 'password_required') {
+        return data.detail.email;
       }
-
-      setToken(data.access_token);
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
-  // Polling to wait for Google Sign-In script loading
-  useEffect(() => {
-    if (window.google) {
-      const timer = setTimeout(() => setGoogleLoaded(true), 0);
-      return () => clearTimeout(timer);
-    }
-    const interval = setInterval(() => {
-      if (window.google) {
-        setGoogleLoaded(true);
-        clearInterval(interval);
-      }
-    }, 100);
-    return () => clearInterval(interval);
-  }, []);
-
-  // Initialize and render Google Login button
-  useEffect(() => {
-    if (!token && googleLoaded && window.google) {
-      if (!GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID === 'your_google_client_id_here') {
-        console.warn("[Google Auth] Vui lòng cấu hình VITE_GOOGLE_CLIENT_ID hợp lệ trong tệp .env");
+      if (!res.ok || !data.access_token) {
+        setError(typeof data.detail === 'string' ? data.detail : 'Không thể xác thực tài khoản Google.');
         return;
       }
-      try {
-        window.google.accounts.id.initialize({
-          client_id: GOOGLE_CLIENT_ID,
-          callback: handleGoogleCredentialResponse,
-        });
-        
-        const parent = document.getElementById('google-btn-parent');
-        if (parent) {
-          window.google.accounts.id.renderButton(
-            parent,
-            { theme: 'outline', size: 'large', width: '100%' }
-          );
-        }
-      } catch (err) {
-        console.error("Error initializing Google accounts SDK:", err);
-      }
+      setPasswordInput('');
+      setToken(data.access_token);
+    } catch {
+      setError('Không thể kết nối đến máy chủ. Vui lòng thử lại.');
     }
-  }, [token, googleLoaded, GOOGLE_CLIENT_ID]);
+  }
 
-
-  // Actions: Save user's HF Token
-  const handleSaveHFToken = async (e) => {
-    e.preventDefault();
-    setHfError('');
-    setHfMsg('');
-    if (!hfTokenInput.trim()) return;
-
+  async function deleteOldToken() {
     try {
-      const res = await fetch(`${API_URL}/api/users/hf-token`, {
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ hf_token: hfTokenInput.trim() })
-      });
-      const data = await res.json();
-      
-      if (res.ok) {
-        setHfMsg(data.message || 'Đã lưu Token thành công!');
-        setHfTokenInput('');
-        fetchUserData(); // Reload user to update has_hf_token to true
-        setTimeout(() => {
-          setShowHFConfig(false);
-          setHfMsg('');
-        }, 1500);
-      } else {
-        throw new Error(data.detail || 'Lỗi khi lưu Token.');
-      }
-    } catch (err) {
-      setHfError(err.message);
-    }
-  };
-
-  // Actions: Delete user's HF Token
-  const handleDeleteHFToken = async () => {
-    if (!confirm("Bạn có chắc chắn muốn xóa Hugging Face Token? Tính năng chatbot sẽ không khả dụng cho tới khi cấu hình lại.")) return;
-    setHfError('');
-    setHfMsg('');
-
-    try {
-      const res = await fetch(`${API_URL}/api/users/hf-token`, {
+      const response = await fetch(`${API_URL}/api/users/hf-token`, {
         method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
-      
-      if (res.ok) {
-        setHfMsg(data.message || 'Đã xóa Token!');
-        setHfTokenInput('');
-        fetchUserData(); // Reload user to update has_hf_token to false
-        setTimeout(() => {
-          setShowHFConfig(true); // Automatically show configuration input
-          setHfMsg('');
-        }, 1000);
-      } else {
-        throw new Error(data.detail || 'Lỗi khi xóa Token.');
-      }
-    } catch (err) {
-      setHfError(err.message);
+      if (!response.ok) throw new Error();
+      setUser(prev => prev && { ...prev, has_hf_token: false });
+    } catch {
+      setTokenError('Không thể xóa token cũ. Vui lòng thử lại.');
     }
-  };
+  }
 
-
-  const handleEmailAuthSubmit = async (e) => {
-    e.preventDefault();
+  const handleEmailAuthSubmit = async () => {
     setError('');
     const email = emailInput.trim();
     const password = passwordInput;
@@ -365,7 +373,7 @@ function App() {
         if (res.ok) {
           setToken(data.access_token);
         } else {
-          throw new Error(data.detail || 'Email hoặc mật khẩu không chính xác.');
+          throw new Error(typeof data.detail === 'string' ? data.detail : 'Kiểm tra lại địa chỉ email và mật khẩu.');
         }
       } else {
         const res = await fetch(`${API_URL}/api/auth/register`, {
@@ -387,11 +395,11 @@ function App() {
             throw new Error(loginData.detail || 'Đăng ký thành công nhưng đăng nhập thất bại.');
           }
         } else {
-          throw new Error(data.detail || 'Lỗi khi đăng ký tài khoản.');
+          throw new Error(typeof data.detail === 'string' ? data.detail : 'Kiểm tra lại địa chỉ email và mật khẩu.');
         }
       }
     } catch (err) {
-      setError(err.message);
+      setError(err instanceof TypeError ? 'Không thể kết nối đến máy chủ. Vui lòng thử lại.' : err.message);
     }
   };
 
@@ -412,7 +420,7 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
       });
-      
+
       if (!res.ok) {
         // 2. If login fails, try to register
         const regRes = await fetch(`${API_URL}/api/auth/register`, {
@@ -420,7 +428,7 @@ function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, password })
         });
-        
+
         if (regRes.ok) {
           // 3. Login again after successful registration
           res = await fetch(`${API_URL}/api/auth/login`, {
@@ -433,7 +441,7 @@ function App() {
           throw new Error(regData.detail || 'Không thể tạo tài khoản test cục bộ');
         }
       }
-      
+
       if (res.ok) {
         const data = await res.json();
         setToken(data.access_token);
@@ -448,19 +456,20 @@ function App() {
 
 
   // Actions: Create Todo
-  const handleCreateTodo = async (e) => {
-    e.preventDefault();
+  const handleCreateTodo = async () => {
     setError('');
     if (!todoTitle.trim()) return;
 
     try {
       const res = await fetch(`${API_URL}/api/todos`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
         body: JSON.stringify({
+          project_id: projectId,
+          assignee_id: manager ? assignee : null,
           title: todoTitle,
           description: todoDesc,
           deadline: todoDeadline ? new Date(todoDeadline).toISOString() : null
@@ -468,14 +477,15 @@ function App() {
       });
 
       if (res.ok) {
-        fetchTodos();
+        if (manager && assignee !== user.id && !team) selectProject(active, true);
+        else refreshTasks();
         setShowAddModal(false);
         setTodoTitle('');
         setTodoDesc('');
         setTodoDeadline('');
       } else {
         const data = await res.json();
-        throw new Error(data.detail || 'Lỗi khi tạo công việc');
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Kiểm tra tiêu đề và mô tả công việc.');
       }
     } catch (err) {
       setError(err.message);
@@ -483,19 +493,19 @@ function App() {
   };
 
   // Actions: Update Todo (from modal)
-  const handleUpdateTodo = async (e) => {
-    e.preventDefault();
+  const handleUpdateTodo = async () => {
     setError('');
     if (!currentEditTodo || !todoTitle.trim()) return;
 
     try {
-      const res = await fetch(`${API_URL}/api/todos/${currentEditTodo.id}`, {
+      const res = await fetch(`${API_URL}/api/todos/${currentEditTodo.id}?project_id=${workspace}`, {
         method: 'PUT',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({
+        body: JSON.stringify(statusOnly(currentEditTodo) ? { status: currentEditTodo.status } : {
+          assignee_id: manager && assignee !== currentEditTodo.user_id ? assignee : undefined,
           title: todoTitle,
           description: todoDesc,
           status: currentEditTodo.status,
@@ -504,7 +514,8 @@ function App() {
       });
 
       if (res.ok) {
-        fetchTodos();
+        if (manager && assignee !== user.id && !team) selectProject(active, true);
+        else refreshTasks();
         setShowEditModal(false);
         setCurrentEditTodo(null);
         setTodoTitle('');
@@ -512,7 +523,7 @@ function App() {
         setTodoDeadline('');
       } else {
         const data = await res.json();
-        throw new Error(data.detail || 'Lỗi khi cập nhật công việc');
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Kiểm tra thông tin công việc.');
       }
     } catch (err) {
       setError(err.message);
@@ -523,9 +534,9 @@ function App() {
   const toggleTodoStatus = async (todo) => {
     const nextStatus = todo.status === 'completed' ? 'pending' : 'completed';
     try {
-      const res = await fetch(`${API_URL}/api/todos/${todo.id}`, {
+      const res = await fetch(`${API_URL}/api/todos/${todo.id}?project_id=${workspace}`, {
         method: 'PUT',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
@@ -534,34 +545,35 @@ function App() {
         })
       });
       if (res.ok) {
-        fetchTodos();
-      }
-    } catch (err) {
-      console.error("Error toggling todo status:", err);
+        refreshTasks();
+      } else setError('Không thể thay đổi trạng thái. Hãy tải lại dự án.');
+    } catch {
+      setError('Không thể kết nối tới máy chủ.');
     }
   };
 
   // Actions: Delete Todo
   const handleDeleteTodo = async (id) => {
-    if (!confirm("Bạn có chắc chắn muốn xóa công việc này?")) return;
     try {
-      const res = await fetch(`${API_URL}/api/todos/${id}`, {
+      const res = await fetch(`${API_URL}/api/todos/${id}?project_id=${workspace}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (res.ok) {
-        fetchTodos();
-      }
-    } catch (err) {
-      console.error("Error deleting todo:", err);
+        refreshTasks();
+      } else setError('Không thể xóa công việc. Hãy tải lại dự án.');
+    } catch {
+      setError('Không thể kết nối tới máy chủ.');
     }
   };
 
   // Actions: Open Edit Modal
   const openEditModal = (todo) => {
+    setError('');
+    setAssignee(todo.user_id);
     setCurrentEditTodo(todo);
     setTodoTitle(todo.title);
-    setTodoDesc(todo.description);
+    setTodoDesc(todo.description || '');
     if (todo.deadline) {
       // Convert UTC deadline to local datetime-local string
       const localDate = new Date(todo.deadline);
@@ -578,7 +590,7 @@ function App() {
   const sendChatMessage = async (userMsg) => {
     if (!userMsg || !userMsg.trim() || chatLoading) return;
     const trimmedMsg = userMsg.trim();
-    
+
     // Optimistic UI updates - append user message immediately
     setChatMessages(prev => [...prev, { sender: 'user', content: trimmedMsg, timestamp: new Date() }]);
     setChatLoading(true);
@@ -586,36 +598,43 @@ function App() {
     try {
       const res = await fetch(`${API_URL}/api/chat`, {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({ message: trimmedMsg })
+        body: JSON.stringify({ message: trimmedMsg, project_id: projectId, team })
       });
-      
+
       if (res.ok) {
         const data = await res.json();
-        // Append assistant message
-        setChatMessages(prev => [...prev, { sender: 'assistant', content: data.response, timestamp: new Date() }]);
-        
+        const target = projects.find(p => p.id === data.project_id);
+        if (target && target.id !== projectId) {
+          // A named project suffix routes both messages to that project's history.
+          selectProject(target, data.show_team === true);
+        } else {
+          if (manager && data.show_team && !team) selectProject(active, true);
+          setChatMessages(prev => [...prev, { sender: 'assistant', content: data.response, ask_email: data.ask_email, timestamp: new Date() }]);
+        }
+
         // If the AI modified the database, reload todos automatically!
         if (data.should_refresh) {
-          fetchTodos();
+          fetchProjects();
+          refreshTasks();
         }
       } else {
         const data = await res.json();
-        setChatMessages(prev => [...prev, { 
-          sender: 'assistant', 
-          content: `⚠️ Có lỗi xảy ra: ${data.detail || 'Lỗi kết nối máy chủ.'}`, 
-          timestamp: new Date() 
+        setChatMessages(prev => [...prev, {
+          sender: 'assistant',
+          content: `⚠️ Có lỗi xảy ra: ${data.detail || 'Lỗi kết nối máy chủ.'}`,
+          timestamp: new Date()
         }]);
       }
     } catch (err) {
       console.error("Chat error:", err);
-      setChatMessages(prev => [...prev, { 
-        sender: 'assistant', 
-        content: "⚠️ Lỗi kết nối. Không thể liên lạc với Chatbot Agent.", 
-        timestamp: new Date() 
+      setChatMessages(prev => [...prev, {
+        sender: 'assistant',
+        content: "⚠️ Lỗi kết nối. Không thể liên lạc với Chatbot Agent.",
+        timestamp: new Date()
       }]);
     } finally {
       setChatLoading(false);
@@ -633,737 +652,264 @@ function App() {
 
   // Actions: Clear Chat History
   const handleClearChatHistory = async () => {
-    if (!confirm("Xóa toàn bộ lịch sử trò chuyện?")) return;
     try {
-      const res = await fetch(`${API_URL}/api/chat/history`, {
+      const res = await fetch(`${API_URL}/api/chat/history?project_id=${workspace}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (res.ok) {
         setChatMessages([]);
         fetchChatHistory();
-      }
-
+      } else setError('Không thể xóa lịch sử trò chuyện.');
     } catch (err) {
       console.error("Error clearing chat history:", err);
+      setError('Không thể kết nối tới máy chủ.');
     }
   };
 
-  // Helper: Format Dates in View
-  const formatDeadline = (deadlineStr) => {
-    if (!deadlineStr) return null;
-    const date = new Date(deadlineStr);
-    return date.toLocaleString('vi-VN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric'
-    });
-  };
+  const editing = showEditModal && currentEditTodo;
+  const locked = editing && statusOnly(currentEditTodo);
+  const title = active?.name || 'Công việc cá nhân';
 
-  // Helper: Count todos by status in current view
-  const countTodos = (st) => todos.filter(t => t.status === st).length;
+  function closeTask() {
+    setShowAddModal(false);
+    setShowEditModal(false);
+    setCurrentEditTodo(null);
+    setError('');
+  }
 
-  // --- RENDER GIAO DIỆN AUTH ---
+  function newTask() {
+    setTodoTitle('');
+    setTodoDesc('');
+    setTodoDeadline('');
+    setError('');
+    setAssignee(user.id);
+    setShowAddModal(true);
+  }
+
   if (!token) {
     return (
-      <div className="auth-container">
-        <div className="auth-card">
-          <div className="auth-header">
-            <h1>Todo List AI</h1>
-            <p>{authMode === 'login' ? 'Đăng nhập vào tài khoản của bạn' : 'Đăng ký tài khoản mới'}</p>
-          </div>
-
-          {error && <div className="error-alert"><AlertCircle size={16} style={{display:'inline', marginRight:5}}/> {error}</div>}
-
-          <form onSubmit={handleEmailAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <label>Địa chỉ Email *</label>
-              <input 
-                type="email" 
-                className="input-field" 
-                placeholder="email@gmail.com"
-                value={emailInput}
-                onChange={(e) => setEmailInput(e.target.value)}
-                required
-              />
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
-                Lưu ý: Chỉ chấp nhận đuôi @gmail.com
-              </span>
-            </div>
-
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <label>Mật khẩu *</label>
-              <input 
-                type="password" 
-                className="input-field" 
-                placeholder="••••••••"
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                required
-              />
-            </div>
-
-            <button type="submit" className="auth-btn" style={{ marginTop: '10px' }}>
-              {authMode === 'login' ? 'Đăng nhập' : 'Đăng ký'}
-            </button>
-          </form>
-
-          <div className="auth-footer" style={{ marginTop: '20px' }}>
-            {authMode === 'login' ? (
-              <p>
-                Chưa có tài khoản?{' '}
-                <button 
-                  type="button" 
-                  className="auth-link" 
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                  onClick={() => setAuthMode('register')}
-                >
-                  Đăng ký ngay
-                </button>
-              </p>
-            ) : (
-              <p>
-                Đã có tài khoản?{' '}
-                <button 
-                  type="button" 
-                  className="auth-link" 
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                  onClick={() => setAuthMode('login')}
-                >
-                  Đăng nhập ngay
-                </button>
-              </p>
-            )}
-          </div>
-
-          <div style={{ width: '100%', borderTop: '1px dashed rgba(255,255,255,0.15)', margin: '20px 0' }}></div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
-            <div id="google-btn-parent" style={{ width: '100%', minHeight: '40px', display: 'flex', justifyContent: 'center' }}></div>
-            
-            {IS_DEV_DEMO_ENABLED && (
-              <button 
-                type="button"
-                className="add-task-btn" 
-                style={{ width: '100%', justifyContent: 'center', padding: '12px', background: 'linear-gradient(135deg, #4f46e5, #6366f1)', color: 'white', border: 'none' }}
-                onClick={handleLocalBypassLogin}
-              >
-                Development demo login
-              </button>
-            )}
-          </div>
-
-        </div>
-      </div>
+      <Auth mode={authMode} changeMode={mode => { setAuthMode(mode); setError(''); }}
+        email={emailInput} setEmail={setEmailInput} password={passwordInput} setPassword={setPasswordInput}
+        error={error} onSubmit={handleEmailAuthSubmit} demo={IS_DEV_DEMO_ENABLED && handleLocalBypassLogin}
+        apiUrl={API_URL} onGoogle={handleGoogleAuth} invited={Boolean(invitation)} />
     );
   }
 
-  // --- RENDER DASHBOARD CHÍNH ---
   return (
-    <div className="dashboard-container">
-      <div className="bg-blob-3"></div>
-      <div className="main-content">
-        
-        {/* Top Navbar */}
-        <div className="top-bar">
-          <div className="logo-section">
-            <h2>
-              <CheckCircle size={28} style={{color: '#6366f1'}} />
-              Todo List AI
-            </h2>
-          </div>
-          
-          <div className="user-controls">
-            <div className="user-email">
-              <User size={14} style={{display: 'inline', marginRight: 6, verticalAlign: 'middle'}} />
-              {user ? user.email : 'Gmail User'}
-            </div>
-            <button className="logout-btn" onClick={handleLogout}>
-              <LogOut size={14} style={{display: 'inline', marginRight: 4, verticalAlign: 'middle'}} />
-              Đăng xuất
+    <>
+      <header className="top-bar">
+        <div className="wrap">
+          <Brand />
+          <div className="account">
+            <a className="mobile-only assistant-shortcut" href="#assistant"><Sparkles size={16} />Trợ lý AI</a>
+            {user && <>
+              <span className="avatar" title={user.email}>{user.email[0].toUpperCase()}</span>
+              <span className="email">{user.email}</span>
+            </>}
+            <button className="icon" title="Đăng xuất" aria-label="Đăng xuất" onClick={handleLogout} disabled={chatLoading}>
+              <LogOut size={18} />
             </button>
           </div>
         </div>
-
-        {/* Global Error Banner */}
-        {error && (
-          <div className="error-alert" style={{display:'flex', alignItems:'center', justifyContent:'space-between'}}>
-            <span>{error}</span>
-            <X size={16} onClick={() => setError('')} style={{cursor:'pointer'}} />
-          </div>
+      </header>
+      <main className="wrap workspace" id="tasks">
+        {invitation && user && (
+          <Invitation key={invitation} code={invitation} apiUrl={API_URL} token={token} email={user.email}
+            onJoin={joinProject} onClose={dismissInvitation} onSwitch={handleLogout} />
         )}
-
-        {/* Dashboard Grid */}
-        <div className="todo-dashboard-grid">
-          
-          {/* LEFT: Todos Panel */}
-          <div>
-            {/* Progress Dashboard Card */}
-            {todos.length > 0 && (() => {
-              const completedCount = countTodos('completed');
-              const totalCount = todos.length;
-              const percent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
-              return (
-                <div className="progress-card">
-                  <div className="progress-header">
-                    <div className="progress-title">
-                      <CheckCircle size={18} style={{ color: 'var(--color-completed)' }} />
-                      Tiến độ hoàn thành công việc
-                    </div>
-                    <div className="progress-percent">{percent}%</div>
-                  </div>
-                  <div className="progress-track">
-                    <div className="progress-bar" style={{ width: `${percent}%` }}></div>
-                  </div>
-                  <div className="stats-mini-grid">
-                    <div className="stat-mini-card">
-                      <span className="stat-val" style={{ color: 'var(--text-main)' }}>{totalCount}</span>
-                      <span className="stat-lbl">Tổng số</span>
-                    </div>
-                    <div className="stat-mini-card">
-                      <span className="stat-val" style={{ color: 'var(--color-pending)' }}>{countTodos('pending')}</span>
-                      <span className="stat-lbl">Chưa làm</span>
-                    </div>
-                    <div className="stat-mini-card">
-                      <span className="stat-val" style={{ color: 'var(--color-progress)' }}>{countTodos('in_progress')}</span>
-                      <span className="stat-lbl">Đang làm</span>
-                    </div>
-                    <div className="stat-mini-card">
-                      <span className="stat-val" style={{ color: 'var(--color-completed)' }}>{completedCount}</span>
-                      <span className="stat-lbl">Đã xong</span>
-                    </div>
-                    <div className="stat-mini-card">
-                      <span className="stat-val" style={{ color: 'var(--color-overdue)' }}>{countTodos('overdue')}</span>
-                      <span className="stat-lbl">Trễ hạn</span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            <div className="todo-header-actions">
-              <div className="filters-container" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px', width: '100%' }}>
-                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                  <button 
-                    className={`filter-chip ${filter === 'all' ? 'active' : ''}`}
-                    onClick={() => setFilter('all')}
-                  >
-                    Tất cả
-                  </button>
-                  <button 
-                    className={`filter-chip ${filter === 'pending' ? 'active' : ''}`}
-                    onClick={() => setFilter('pending')}
-                  >
-                    Chưa làm
-                  </button>
-                  <button 
-                    className={`filter-chip ${filter === 'in_progress' ? 'active' : ''}`}
-                    onClick={() => setFilter('in_progress')}
-                  >
-                    Đang làm
-                  </button>
-                  <button 
-                    className={`filter-chip ${filter === 'completed' ? 'active' : ''}`}
-                    onClick={() => setFilter('completed')}
-                  >
-                    Đã xong
-                  </button>
-                  <button 
-                    className={`filter-chip ${filter === 'overdue' ? 'active' : ''}`}
-                    onClick={() => setFilter('overdue')}
-                  >
-                    Trễ hạn
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
-                  <label style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Sắp xếp:</label>
-                  <select 
-                    className="input-field" 
-                    value={`${sortField}-${sortOrder}`}
-                    onChange={(e) => {
-                      const [sf, so] = e.target.value.split('-');
-                      setSortField(sf);
-                      setSortOrder(so);
-                    }}
-                    style={{ padding: '6px 12px', fontSize: '0.8rem', width: 'auto', marginBottom: 0 }}
-                  >
-                    <option value="created_at-desc">Ngày tạo: Mới nhất</option>
-                    <option value="created_at-asc">Ngày tạo: Cũ nhất</option>
-                    <option value="deadline-asc">Hạn chót: Tới hạn trước</option>
-                    <option value="deadline-desc">Hạn chót: Tới hạn sau</option>
-                    <option value="updated_at-desc">Cập nhật: Mới nhất</option>
-                  </select>
-                </div>
-              </div>
-
-              <button className="add-task-btn" onClick={() => {
-                setTodoTitle('');
-                setTodoDesc('');
-                setTodoDeadline('');
-                setShowAddModal(true);
-              }} style={{ marginTop: '10px' }}>
-                <Plus size={18} />
-                Thêm việc
-              </button>
-            </div>
-
-            {/* List area */}
-            {loading && todos.length === 0 ? (
-              <div style={{textAlign:'center', padding: '40px', color: 'var(--text-muted)'}}>
-                <RefreshCw size={24} className="animate-spin" style={{margin:'0 auto 10px'}}/>
-                Đang tải dữ liệu...
-              </div>
-            ) : todos.length === 0 ? (
-              <div className="empty-state">
-                <CheckCircle size={48} />
-                <h3>Không có công việc nào</h3>
-                <p>Nhấp vào nút "Thêm việc" hoặc chat với trợ lý AI ở góc phải để tạo công việc mới.</p>
-              </div>
-            ) : (
-              <div>
-                <div className="todo-list-container">
-                  {todos.map((todo, index) => (
-                    <div 
-                      key={todo.id} 
-                      className={`todo-card status-${todo.status}`}
-                      style={{ animationDelay: `${index * 40}ms` }}
-                    >
-                      
-                      <div className="todo-card-header">
-                        <div style={{flex: 1}}>
-                          <div style={{display:'flex', alignItems:'center', gap: 10, marginBottom: 6}}>
-                            <span className={`badge badge-${todo.status}`}>
-                              {todo.status === 'completed' ? 'Hoàn thành' : 
-                               todo.status === 'in_progress' ? 'Đang làm' :
-                               todo.status === 'overdue' ? 'Trễ hạn' : 'Chưa làm'}
-                            </span>
-                            <span className="todo-title">{todo.title}</span>
-                          </div>
-                          {todo.description && <p className="todo-desc">{todo.description}</p>}
-                        </div>
-
-                        {/* Complete toggle */}
-                        <button 
-                          className="action-icon-btn btn-complete" 
-                          onClick={() => toggleTodoStatus(todo)}
-                          title={todo.status === 'completed' ? 'Đánh dấu chưa làm' : 'Đánh dấu hoàn thành'}
-                        >
-                          {todo.status === 'completed' ? (
-                            <CheckCircle size={18} style={{color: 'var(--color-completed)'}} />
-                          ) : (
-                            <Circle size={18} />
-                          )}
-                        </button>
-                      </div>
-
-                      <div className="todo-card-footer">
-                        <div className="todo-meta">
-                          {todo.deadline && (
-                            <span className="todo-deadline">
-                              <Clock size={12} />
-                              Hạn: {formatDeadline(todo.deadline)}
-                            </span>
-                          )}
-                        </div>
-                        
-                        <div className="todo-actions">
-                          <button 
-                            className="action-icon-btn" 
-                            onClick={() => openEditModal(todo)}
-                            title="Sửa công việc"
-                          >
-                            <Edit3 size={14} />
-                          </button>
-                          <button 
-                            className="action-icon-btn btn-delete" 
-                            onClick={() => handleDeleteTodo(todo.id)}
-                            title="Xóa công việc"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-
-                    </div>
-                  ))}
-                </div>
-
-                {todoNextCursor && (
-                  <div style={{ textAlign: 'center', marginTop: '20px' }}>
-                    <button 
-                      className="btn-secondary" 
-                      onClick={() => fetchTodos(false)}
-                      disabled={loadingMoreTodos || loading}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '10px 24px', cursor: 'pointer' }}
-                    >
-                      {loadingMoreTodos ? (
-                        <>
-                          <RefreshCw size={16} className="animate-spin" />
-                          Đang tải thêm...
-                        </>
-                      ) : (
-                        'Tải thêm công việc'
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-          </div>
-
-          {/* RIGHT: AI Chatbot Panel */}
-          <div>
-            <div className="chatbot-panel">
-              <div className="chatbot-header">
-                <div className="chatbot-title">
-                  <Bot size={20} style={{color:'var(--color-progress)'}} />
-                  <h4>Trợ lý AI</h4>
-                  <span>Online</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  {user && user.has_hf_token && !showHFConfig && (
-                    <button 
-                      className="chatbot-clear-btn" 
-                      onClick={() => {
-                        setShowHFConfig(true);
-                        setHfError('');
-                        setHfMsg('');
-                      }}
-                      title="Cấu hình Token"
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                    >
-                      <Key size={14} />
-                    </button>
-                  )}
-                  {chatMessages.length > 0 && !showHFConfig && (user && user.has_hf_token) && (
-                    <button className="chatbot-clear-btn" onClick={handleClearChatHistory}>
-                      Xóa lịch sử
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {showHFConfig || (user && !user.has_hf_token) ? (
-                <div className="chatbot-history" style={{ display: 'flex', flexDirection: 'column', padding: '24px', gap: '16px', justifyContent: 'center', height: '100%' }}>
-                  <div style={{ textAlign: 'center', marginBottom: '10px' }}>
-                    <Key size={36} style={{ color: 'var(--color-progress)', margin: '0 auto 12px' }} />
-                    <h4 style={{ fontFamily: 'var(--font-display)', fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-main)', marginBottom: '8px' }}>
-                      Cấu hình Hugging Face Token
-                    </h4>
-                    <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: '1.4' }}>
-                      Để sử dụng tính năng Chatbot AI, vui lòng nhập Hugging Face API Token cá nhân của bạn.
-                      Bạn có thể lấy hoặc tạo token tại <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)', textDecoration: 'underline' }}>huggingface.co/settings/tokens</a>.
-                    </p>
-                  </div>
-
-                  <form onSubmit={handleSaveHFToken} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <input 
-                      type="password"
-                      className="chatbot-input"
-                      placeholder="hf_..."
-                      value={hfTokenInput}
-                      onChange={(e) => setHfTokenInput(e.target.value)}
-                      required
-                      style={{ width: '100%', background: 'rgba(0,0,0,0.3)' }}
-                    />
-                    {hfError && <div className="error-alert" style={{ margin: 0, padding: '8px', fontSize: '0.78rem' }}>{hfError}</div>}
-                    {hfMsg && <div style={{ color: 'var(--color-completed)', fontSize: '0.78rem', textAlign: 'center', fontWeight: 500 }}>{hfMsg}</div>}
-                    
-                    <button type="submit" className="auth-btn" style={{ margin: 0, padding: '10px' }}>
-                      Lưu Token
-                    </button>
-                  </form>
-
-                  <div style={{ display: 'flex', gap: '10px', marginTop: '10px', justifyContent: 'center' }}>
-                    {user && user.has_hf_token && (
-                      <>
-                        <button 
-                          type="button" 
-                          className="btn-secondary" 
-                          style={{ padding: '8px 16px', fontSize: '0.8rem', flex: 1 }}
-                          onClick={() => {
-                            setShowHFConfig(false);
-                            setHfError('');
-                            setHfMsg('');
-                          }}
-                        >
-                          Quay lại
-                        </button>
-                        <button 
-                          type="button" 
-                          className="logout-btn" 
-                          style={{ padding: '8px 16px', fontSize: '0.8rem', flex: 1 }}
-                          onClick={handleDeleteHFToken}
-                        >
-                          Xóa Token
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Chat timeline */}
-                  <div className="chatbot-history">
-                    {chatNextCursor && (
-                      <div style={{ textAlign: 'center', padding: '4px 0 12px' }}>
-                        <button 
-                          type="button"
-                          className="chatbot-clear-btn" 
-                          onClick={() => {
-                            skipAutoScrollRef.current = true;
-                            fetchChatHistory(false);
-                          }}
-                          disabled={loadingMoreChat}
-                          style={{ fontSize: '0.78rem', padding: '6px 14px' }}
-                        >
-                          {loadingMoreChat ? 'Đang tải tin nhắn cũ...' : '📜 Tải tin nhắn cũ hơn'}
-                        </button>
-                      </div>
-                    )}
-
-                    {chatMessages.length === 0 ? (
-
-                      <div style={{
-                        display:'flex', 
-                        flexDirection:'column', 
-                        alignItems:'center', 
-                        justifyContent:'center', 
-                        height:'100%', 
-                        color:'var(--text-muted)',
-                        textAlign:'center',
-                        padding: 20
-                      }}>
-                        <MessageSquare size={36} style={{marginBottom: 10, opacity: 0.5}} />
-                        <p style={{fontSize:'0.9rem'}}>Chào bạn! Tôi là chatbot quản lý công việc.</p>
-                        <p style={{fontSize:'0.8rem', marginTop: 4}}>Bạn có thể yêu cầu tôi tạo, hoàn thành, xóa công việc hoặc tra cứu trực tiếp bằng giọng điệu tự nhiên.</p>
-                      </div>
-                    ) : (
-                      chatMessages.map((msg, index) => (
-                        <div key={index} className={`chat-bubble ${msg.sender}`}>
-                          {msg.content}
-                        </div>
-                      ))
-                    )}
-                    
-                    {chatLoading && (
-                      <div className="chat-bubble assistant typing">
-                        <Bot size={16} className="animate-spin" style={{ color: 'var(--color-progress)' }} />
-                        <div className="typing-dots">
-                          <div className="typing-dot"></div>
-                          <div className="typing-dot"></div>
-                          <div className="typing-dot"></div>
-                        </div>
-                      </div>
-                    )}
-                    <div ref={chatEndRef} />
-                  </div>
-
-                  {/* Chat suggested command chips */}
-                  <div className="suggested-chips-container">
-                    <div className="suggested-chips-label">Lệnh nhanh trợ lý AI</div>
-                    <div className="suggested-chips">
-                      <button 
-                        type="button" 
-                        className="chip-btn" 
-                        onClick={() => sendChatMessage('Tạo việc "Học React ngày mai"')}
-                        disabled={chatLoading}
-                      >
-                        📝 Học React
-                      </button>
-                      <button 
-                        type="button" 
-                        className="chip-btn" 
-                        onClick={() => sendChatMessage('Cập nhật tất cả công việc sang đã xong')}
-                        disabled={chatLoading}
-                      >
-                        ✅ Hoàn thành hết
-                      </button>
-                      <button 
-                        type="button" 
-                        className="chip-btn" 
-                        onClick={() => sendChatMessage('Có công việc nào trễ hạn không?')}
-                        disabled={chatLoading}
-                      >
-                        ⏰ Việc trễ hạn
-                      </button>
-                      <button 
-                        type="button" 
-                        className="chip-btn" 
-                        onClick={() => sendChatMessage('Báo cáo tiến độ các công việc hiện tại của tôi')}
-                        disabled={chatLoading}
-                      >
-                        📊 Tóm tắt tiến độ
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Chat Send Form */}
-                  <form className="chatbot-input-area" onSubmit={handleChatSubmit}>
-                    <input 
-                      type="text" 
-                      className="chatbot-input" 
-                      placeholder="Thêm công việc học React, hỏi đáp..."
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      disabled={chatLoading}
-                    />
-                    <button type="submit" className="chatbot-send-btn" disabled={chatLoading || !chatInput.trim()}>
-                      <Send size={18} />
-                    </button>
-                  </form>
-                </>
-              )}
-            </div>
-          </div>
-
-        </div>
-      </div>
-
-      {/* --- ADD TASK DIALOG MODAL --- */}
-      {showAddModal && (
-        <div className="modal-overlay">
-          <div className="modal-card">
-            <div className="modal-header">
-              <h3>Thêm công việc mới</h3>
-              <button className="modal-close-btn" onClick={() => setShowAddModal(false)}>
-                <X size={20} />
-              </button>
-            </div>
-            
-            <form onSubmit={handleCreateTodo}>
-              <div className="form-group">
-                <label>Tiêu đề *</label>
-                <input 
-                  type="text" 
-                  className="input-field" 
-                  placeholder="Ví dụ: Học lập trình Python"
-                  value={todoTitle}
-                  onChange={(e) => setTodoTitle(e.target.value)}
-                  required
-                />
-              </div>
-              
-              <div className="form-group">
-                <label>Mô tả chi tiết</label>
-                <textarea 
-                  className="input-field" 
-                  rows="3"
-                  placeholder="Mô tả nội dung công việc cần làm..."
-                  value={todoDesc}
-                  onChange={(e) => setTodoDesc(e.target.value)}
-                  style={{resize:'vertical'}}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Hạn chót (Deadline)</label>
-                <input 
-                  type="datetime-local" 
-                  className="input-field"
-                  value={todoDeadline}
-                  onChange={(e) => setTodoDeadline(e.target.value)}
-                />
-              </div>
-
-              <div className="modal-footer">
-                <button type="button" className="btn-secondary" onClick={() => setShowAddModal(false)}>
-                  Hủy bỏ
-                </button>
-                <button type="submit" className="btn-primary">
-                  Tạo công việc
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* --- EDIT TASK DIALOG MODAL --- */}
-      {showEditModal && currentEditTodo && (
-        <div className="modal-overlay">
-          <div className="modal-card">
-            <div className="modal-header">
-              <h3>Chỉnh sửa công việc</h3>
-              <button className="modal-close-btn" onClick={() => {
-                setShowEditModal(false);
-                setCurrentEditTodo(null);
-              }}>
-                <X size={20} />
-              </button>
-            </div>
-            
-            <form onSubmit={handleUpdateTodo}>
-              <div className="form-group">
-                <label>Tiêu đề *</label>
-                <input 
-                  type="text" 
-                  className="input-field" 
-                  value={todoTitle}
-                  onChange={(e) => setTodoTitle(e.target.value)}
-                  required
-                />
-              </div>
-              
-              <div className="form-group">
-                <label>Mô tả chi tiết</label>
-                <textarea 
-                  className="input-field" 
-                  rows="3"
-                  value={todoDesc}
-                  onChange={(e) => setTodoDesc(e.target.value)}
-                  style={{resize:'vertical'}}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Trạng thái</label>
-                <select 
-                  className="input-field" 
-                  value={currentEditTodo.status}
-                  onChange={(e) => setCurrentEditTodo({
-                    ...currentEditTodo,
-                    status: e.target.value
-                  })}
-                >
-                  <option value="pending">Chưa làm (Pending)</option>
-                  <option value="in_progress">Đang làm (In Progress)</option>
-                  <option value="completed">Đã xong (Completed)</option>
-                  <option value="overdue">Trễ hạn (Overdue)</option>
+        {!showAddModal && !editing && <Notice onClose={() => setError('')}>{error}</Notice>}
+        <Projects projects={projects} active={active} team={team} busy={chatLoading || !user}
+          onSelect={selectProject} onSave={saveProject}
+          onRefresh={() => { setError(''); fetchProjects(); refreshTasks(); }} />
+        <div className="dashboard">
+          <section className="tasks" aria-label="Công việc">
+            <Overview title={title} todos={todos} partial={todoNextCursor || filter !== 'all'} />
+            <div className="task-tools">
+              <h2>Danh sách công việc</h2>
+              <label className="sort" title="Sắp xếp công việc">
+                <ArrowDownWideNarrow size={17} />
+                <select value={sortField + '-' + sortOrder} aria-label="Sắp xếp công việc"
+                  onChange={e => {
+                    const [field, order] = e.target.value.split('-');
+                    setSortField(field);
+                    setSortOrder(order);
+                  }}>
+                  <option value="created_at-desc">Mới nhất</option>
+                  <option value="created_at-asc">Cũ nhất</option>
+                  <option value="deadline-asc">Hạn gần nhất</option>
+                  <option value="deadline-desc">Hạn xa nhất</option>
+                  <option value="updated_at-desc">Mới cập nhật</option>
                 </select>
+              </label>
+              <button className="btn-primary" onClick={newTask} disabled={!user || chatLoading}>
+                <Plus size={18} />Thêm việc
+              </button>
+            </div>
+            <div className="filters" role="group" aria-label="Lọc theo trạng thái">
+              {Object.entries({ all: 'Tất cả', ...statuses }).map(([value, name]) => (
+                <button key={value} aria-pressed={filter === value} onClick={() => setFilter(value)}>{name}</button>
+              ))}
+            </div>
+            <div className="task-list" aria-busy={loading}>
+              {loading && !todos.length ? (
+                <div className="empty"><LoaderCircle className="spin" />Đang tải công việc…</div>
+              ) : !todos.length ? (
+                <div className="empty">
+                  <div className="empty-icon"><ListChecks size={30} /></div>
+                  <h2>{filter === 'all' ? 'Chưa có công việc' : 'Không có việc phù hợp'}</h2>
+                  {filter === 'all' ?
+                    <button className="link" disabled={!user || chatLoading} onClick={newTask}>Tạo công việc đầu tiên</button> :
+                    <button className="link" onClick={() => setFilter('all')}>Xem tất cả công việc</button>}
+                </div>
+              ) : todos.map(todo => (
+                <Task key={todo.id} todo={todo} project={active} locked={statusOnly(todo)}
+                  onEdit={openEditModal} onToggle={toggleTodoStatus} onDelete={handleDeleteTodo} busy={chatLoading} />
+              ))}
+            </div>
+            {todoNextCursor && (
+              <button className="btn-secondary load" onClick={() => fetchTodos(false)} disabled={loadingMoreTodos || loading}>
+                {loadingMoreTodos ? 'Đang tải…' : 'Tải thêm công việc'}
+              </button>
+            )}
+          </section>
+          <aside className="chat-panel" aria-label="Trợ lý AI" id="assistant">
+            <header className="chat-header">
+              <div className="spark"><Sparkles size={21} /></div>
+              <div>
+                <h2>Trợ lý AI</h2>
+                <small>{user?.groq_model ? 'Groq · ' + user.groq_model.split('/').pop() : 'Lệnh nhanh'}</small>
               </div>
-
-              <div className="form-group">
-                <label>Hạn chót (Deadline)</label>
-                <input 
-                  type="datetime-local" 
-                  className="input-field"
-                  value={todoDeadline}
-                  onChange={(e) => setTodoDeadline(e.target.value)}
-                />
-              </div>
-
-              <div className="modal-footer">
-                <button type="button" className="btn-secondary" onClick={() => {
-                  setShowEditModal(false);
-                  setCurrentEditTodo(null);
-                }}>
-                  Hủy bỏ
+              <button className="icon" title="Thông tin trợ lý" aria-label="Thông tin trợ lý" disabled={!user || chatLoading}
+                onClick={() => { setShowAssistantInfo(true); setTokenError(''); }}>
+                <Info size={19} />
+              </button>
+              {!!chatMessages.length && (
+                <DeleteButton label="Xóa lịch sử" disabled={chatLoading} onConfirm={handleClearChatHistory}
+                  message={'Toàn bộ tin nhắn của bạn trong “' + (active?.name || 'Cá nhân') + '” sẽ bị xóa.'} />
+              )}
+              <a href="#tasks" className="mobile-only icon" aria-label="Về danh sách công việc"><ListChecks size={20} /></a>
+            </header>
+            <div className="chat-context">{active?.name || 'Cá nhân'} · {team ? 'Cả nhóm' : 'Việc của tôi'}</div>
+            <div className="chat-history" role="log" aria-label="Tin nhắn">
+              {chatNextCursor && (
+                <button className="link load" onClick={() => {
+                  skipAutoScrollRef.current = true;
+                  fetchChatHistory(false);
+                }} disabled={loadingMoreChat}>
+                  {loadingMoreChat ? 'Đang tải…' : 'Xem tin nhắn cũ hơn'}
                 </button>
-                <button type="submit" className="btn-primary">
-                  Cập nhật
-                </button>
-              </div>
+              )}
+              {chatMessages.length === 0 ? (
+                <div className="chat-intro">
+                  <div className="sunrise"><Sunrise size={36} strokeWidth={1.35} /></div>
+                  <h3>Mình có thể giúp gì?</h3>
+                  <p>{manager ? 'Thử “Mời ten@gmail.com” hoặc “Giao việc Báo cáo cho ten@gmail.com”.' :
+                    active ? 'Thử “Việc của tôi” hoặc “Hoàn thành việc Báo cáo”.' :
+                    'Thử “Tạo việc Đọc sách” hoặc chọn một lệnh nhanh bên dưới.'}</p>
+                </div>
+              ) : chatMessages.map((msg, index) => (
+                <div key={index} className={'bubble ' + msg.sender}>
+                  {msg.content}
+                  {msg.ask_email && manager && msg.sender === 'assistant' && index === chatMessages.length - 1 && (
+                    <form className="chat-invite" onSubmit={e => {
+                      e.preventDefault();
+                      sendChatMessage('Mời ' + e.currentTarget.elements.email.value.trim());
+                    }}>
+                      <input className="input-field" name="email" aria-label="Email mời tham gia" type="email"
+                        maxLength={254} required placeholder="thanhvien@example.com" />
+                      <button className="btn-primary" disabled={chatLoading}>Gửi lời mời</button>
+                    </form>
+                  )}
+                </div>
+              ))}
+              {chatLoading && <div className="bubble"><LoaderCircle size={16} className="spin" /> Đang trả lời…</div>}
+              <div ref={chatEndRef} />
+            </div>
+            <div className="suggestions">
+              {['Dự án của tôi', 'Việc của tôi', active && 'Thành viên', manager && 'Mời thành viên', team && 'Việc cả nhóm', 'Việc trễ hạn']
+                .filter(Boolean).map(cmd => (
+                  <button key={cmd} onClick={() => sendChatMessage(cmd)} disabled={chatLoading || !user}>{cmd}</button>
+                ))}
+              {manager && <button disabled={chatLoading} onClick={() => {
+                setChatInput('Giao việc … cho ');
+                chatField.current.focus();
+                chatField.current.setSelectionRange(10, 11);
+              }}>Giao việc…</button>}
+            </div>
+            <form className="chat-form" onSubmit={handleChatSubmit}>
+              <input type="text" ref={chatField} aria-label="Tin nhắn" placeholder="Nhập yêu cầu của bạn…" maxLength={2000}
+                value={chatInput} onChange={e => setChatInput(e.target.value)} disabled={chatLoading} />
+              <button className="btn-primary" aria-label="Gửi tin nhắn" disabled={chatLoading || !user || !chatInput.trim()}>
+                <Send size={17} />
+              </button>
             </form>
-          </div>
+          </aside>
         </div>
+      </main>
+
+      {showAssistantInfo && (
+        <Modal title="Thông tin trợ lý" onClose={() => setShowAssistantInfo(false)}>
+          <div className="assistant-info">
+            {user?.groq_model ? (
+              <>
+                <strong>Groq · {user.groq_model}</strong>
+                <p>Trợ lý dùng khóa API của máy chủ. Bạn có thể trò chuyện mà không cần nhập khóa riêng.</p>
+                <p>Với yêu cầu tự do, ứng dụng gửi câu hỏi, thông tin công việc và tối đa 10 tin nhắn trước trong cùng không gian đến Groq.</p>
+              </>
+            ) : <p>Máy chủ chưa cấu hình Groq.</p>}
+            <p>Các lệnh nhanh như “Việc của tôi” và “Mời thành viên” được xử lý trực tiếp trong ứng dụng.</p>
+            <Notice>{tokenError}</Notice>
+            {user?.has_hf_token && <DeleteButton label="Xóa token Hugging Face cũ" showText onConfirm={deleteOldToken}
+              message="Ứng dụng đã ngừng dùng token này. Bạn có muốn xóa nó khỏi tài khoản?" />}
+          </div>
+        </Modal>
       )}
 
-    </div>
+      {(showAddModal || editing) && (
+        <Modal title={editing ? 'Chỉnh sửa công việc' : 'Thêm công việc mới'} onClose={closeTask} busy={saving}>
+          <form onSubmit={async e => {
+            e.preventDefault();
+            if (saving) return;
+            setSaving(true);
+            try {
+              await (editing ? handleUpdateTodo() : handleCreateTodo());
+            } finally {
+              setSaving(false);
+            }
+          }}>
+            <Notice>{error}</Notice>
+            <label className="form-group">Tiêu đề
+              <input className="input-field" placeholder="Ví dụ: Chuẩn bị báo cáo" maxLength={200} disabled={locked}
+                value={todoTitle} onChange={e => setTodoTitle(e.target.value)} required autoFocus={!locked} />
+            </label>
+            <label className="form-group">Mô tả
+              <textarea className="input-field" rows="3" placeholder="Thêm chi tiết…" maxLength={2000} disabled={locked}
+                value={todoDesc} onChange={e => setTodoDesc(e.target.value)} />
+            </label>
+            <Assignee project={active} value={assignee} onChange={setAssignee} />
+            {editing && (
+              <label className="form-group">Trạng thái
+                <select className="input-field" value={currentEditTodo.status} autoFocus={!!locked}
+                  onChange={e => setCurrentEditTodo({ ...currentEditTodo, status: e.target.value })}>
+                  {Object.entries(statuses).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                </select>
+              </label>
+            )}
+            <label className="form-group">Hạn chót
+              <input type="datetime-local" className="input-field" disabled={locked}
+                value={todoDeadline} onChange={e => setTodoDeadline(e.target.value)} />
+            </label>
+            <footer className="modal-footer">
+              <button type="button" className="btn-secondary" disabled={saving} onClick={closeTask}>Hủy bỏ</button>
+              <button className="btn-primary" disabled={saving || !todoTitle.trim()}>
+                {saving ? 'Đang lưu…' : editing ? 'Cập nhật' : 'Tạo công việc'}
+              </button>
+            </footer>
+          </form>
+        </Modal>
+      )}
+    </>
   );
 }
 

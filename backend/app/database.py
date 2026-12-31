@@ -37,6 +37,12 @@ async def init_indexes():
     except PyMongoError as e:
         logger.error(f"[MongoDB Index Error] Failed to create index on users.email: {e}")
 
+    # Password-only users have no google_sub field.
+    try:
+        await db.users.create_index([("google_sub", 1)], unique=True, sparse=True)
+    except PyMongoError as exc:
+        logger.error("Không tạo được chỉ mục users.google_sub (%s)", type(exc).__name__)
+
     # 2. todos: { user_id: 1, created_at: -1 }
     try:
         await db.todos.create_index([("user_id", 1), ("created_at", -1)])
@@ -58,8 +64,21 @@ async def init_indexes():
     except PyMongoError as e:
         logger.error(f"[MongoDB Index Error] Failed to create index on chat_messages(user_id, timestamp): {e}")
 
+    for collection, keys in [
+        (db.projects, [("members.id", 1), ("created_at", -1)]),
+        (db.projects, [("invitations.digest", 1)]),
+        (db.todos, [("status", 1), ("deadline", 1)]),
+        (db.todos, [("project_id", 1), ("created_at", -1), ("_id", -1)]),
+        (db.todos, [("user_id", 1), ("project_id", 1), ("created_at", -1), ("_id", -1)]),
+    ]:
+        try:
+            await collection.create_index(keys)
+        except PyMongoError as exc:
+            logger.error("Không tạo được chỉ mục %s (%s)", keys, type(exc).__name__)
+
+
 async def connect_to_mongo():
-    db_helper.client = AsyncIOMotorClient(settings.MONGODB_URL)
+    db_helper.client = AsyncIOMotorClient(settings.MONGODB_URL, tz_aware=True)
     db_helper.db = db_helper.client[settings.MONGODB_DB_NAME]
     
     # Simple check connection

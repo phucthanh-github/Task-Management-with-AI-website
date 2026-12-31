@@ -10,6 +10,8 @@ router = APIRouter(prefix="/api/todos", tags=["Todos"])
 
 @router.get("", response_model=PaginatedTodoResponse)
 async def get_todos(
+    project_id: Optional[str] = None,
+    team: bool = False,
     limit: int = Query(default=10, description="Số lượng công việc trả về trong 1 trang (1-100)"),
     cursor: Optional[str] = Query(default=None, description="Con trỏ phân trang"),
     status: Optional[str] = Query(default=None, description="Lọc theo trạng thái: pending, in_progress, completed, overdue"),
@@ -27,7 +29,9 @@ async def get_todos(
         cursor=cursor,
         status_filter=status,
         sort=sort,
-        order=order
+        order=order,
+        project_id=project_id,
+        team=team,
     )
 
 
@@ -38,13 +42,13 @@ async def create_todo(todo_in: TodoCreate, current_user = Depends(get_current_us
     return await TodoService.create_todo(db, current_user["id"], todo_in)
 
 @router.put("/{todo_id}", response_model=TodoResponse)
-async def update_todo(todo_id: str, todo_in: TodoUpdate, current_user = Depends(get_current_user), db = Depends(get_db)):
+async def update_todo(todo_id: str, todo_in: TodoUpdate, project_id: Optional[str] = None, current_user = Depends(get_current_user), db = Depends(get_db)):
     if db is None:
         raise HTTPException(status_code=503, detail="Cơ sở dữ liệu chưa sẵn sàng")
-    return await TodoService.update_todo(db, current_user["id"], todo_id, todo_in)
+    return await TodoService.update_todo(db, current_user["id"], todo_id, todo_in, project_id)
 
 @router.delete("/{todo_id}")
-async def delete_todo(todo_id: str, current_user = Depends(get_current_user), db = Depends(get_db)):
+async def delete_todo(todo_id: str, project_id: Optional[str] = None, current_user = Depends(get_current_user), db = Depends(get_db)):
     if db is None:
         raise HTTPException(status_code=503, detail="Cơ sở dữ liệu chưa sẵn sàng")
-    return await TodoService.delete_todo(db, current_user["id"], todo_id)
+    return await TodoService.delete_todo(db, current_user["id"], todo_id, project_id)

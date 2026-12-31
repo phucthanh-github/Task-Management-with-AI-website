@@ -4,10 +4,13 @@ from typing import Optional
 from bson import ObjectId
 
 from ..database import get_db
-from ..models import ChatMessagePayload, ChatMessageModel, PaginatedChatHistoryResponse, serialize_list
+from ..models import ChatMessagePayload, PaginatedChatHistoryResponse, serialize_list
 from ..auth import get_current_user
 from ..utils import utc_now, encode_cursor, decode_cursor
 from ..agent.graph import agent_graph
+from ..agent.commands import select_workspace, team_scope
+from ..services.project_service import list_projects, require_project
+from ..services.todo_service import TodoService
 from ..config import settings
 from ..limiter import limiter
 
@@ -15,8 +18,19 @@ logger = logging.getLogger("todolist_api")
 
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
 
+
+async def history_scope(db, user_id, project_id):
+    query = {"user_id": user_id}
+    if project_id is not None:
+        if project_id != "personal":
+            await require_project(db, user_id, project_id)
+        query["project_id"] = None if project_id == "personal" else project_id
+    return query
+
+
 @router.get("/history", response_model=PaginatedChatHistoryResponse)
 async def get_chat_history(
+    project_id: Optional[str] = None,
     limit: int = Query(default=10, description="Số lượng tin nhắn trả về trong 1 trang (1-100)"),
     cursor: Optional[str] = Query(default=None, description="Con trỏ phân trang"),
     current_user = Depends(get_current_user),
@@ -31,8 +45,7 @@ async def get_chat_history(
             detail="Tham số limit phải nằm trong khoảng từ 1 đến 100."
         )
 
-    user_id = current_user["id"]
-    query = {"user_id": user_id}
+    query = await history_scope(db, current_user["id"], project_id)
 
     if cursor:
         try:
@@ -85,16 +98,27 @@ async def send_chat_message(request: Request, payload: ChatMessagePayload, curre
     if not user_message:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Nội dung chat không được trống")
         
-    # 1. Save User Message to database
-    await db.chat_messages.insert_one({
-        "user_id": user_id,
+    projects = await list_projects(db, user_id)
+    project, query = select_workspace(user_message, projects, payload.project_id)
+    project_id = project["id"] if project else None
+    team = team_scope(query, project, payload.team and project_id == payload.project_id)
+    page = await TodoService.get_user_todos(
+        db, user_id, limit=100, project_id=project_id or "personal", team=team
+    )
+    context = {"user_id": user_id, "project_id": project_id, "team": team}
+
+    # Save the original text, but send the resolved command to the graph.
+    sent = await db.chat_messages.insert_one({
+        **context,
         "sender": "user",
         "content": user_message,
         "timestamp": utc_now()
     })
     
     # 2. Retrieve last 10 chat messages for Agent history context
-    cursor = db.chat_messages.find({"user_id": user_id}).sort("timestamp", -1).limit(10)
+    cursor = db.chat_messages.find({
+        **context, "_id": {"$lt": sent.inserted_id}
+    }).sort([("timestamp", -1), ("_id", -1)]).limit(10)
     history = await cursor.to_list(length=10)
     history.reverse()
     
@@ -103,28 +127,29 @@ async def send_chat_message(request: Request, payload: ChatMessagePayload, curre
         {"sender": msg["sender"], "content": msg["content"]} for msg in history
     ]
     
-    # 3. Retrieve user's hf_token
-    user_doc = await db.users.find_one({"_id": ObjectId(user_id)})
-    hf_token = user_doc.get("hf_token", "") if user_doc else ""
-    
-    # 4. Retrieve current active todos for Context injection
-    todo_cursor = db.todos.find({"user_id": user_id}).sort("created_at", -1)
-    raw_todos = await todo_cursor.to_list(length=100)
-    todos = serialize_list(raw_todos)
-    
+    formatted_history.append({"sender": "user", "content": query})
+
     # 5. Invoke Agent Graph
     initial_state = {
         "messages": formatted_history,
         "user_id": user_id,
-        "todos": todos,
+        "todos": page["items"],
+        "has_more": bool(page["next_cursor"]),
+        "project": project,
+        "projects": projects,
+        "team": team,
         "tool_calls": [],
         "final_response": "",
         "should_refresh": False,
-        "hf_token": hf_token
+        "ask_email": False,
     }
     
+    show_team = False
+    ask_email = False
     try:
         final_state = await agent_graph.ainvoke(initial_state)
+        show_team = final_state.get("show_team", False)
+        ask_email = final_state.get("ask_email", False)
         ai_response = final_state.get("final_response", "Xin lỗi, tôi đã gặp sự cố khi xử lý thông tin.")
         should_refresh = final_state.get("should_refresh", False)
     except Exception as e:
@@ -134,21 +159,26 @@ async def send_chat_message(request: Request, payload: ChatMessagePayload, curre
 
     # 6. Save Agent Response to database
     await db.chat_messages.insert_one({
-        "user_id": user_id,
+        **context,
         "sender": "assistant",
         "content": ai_response,
+        "ask_email": ask_email,
         "timestamp": utc_now()
     })
     
     return {
+        "project_id": project_id,
+        "show_team": show_team,
+        "ask_email": ask_email,
         "response": ai_response,
         "should_refresh": should_refresh
     }
 
 @router.delete("/history")
-async def clear_chat_history(current_user = Depends(get_current_user), db = Depends(get_db)):
+async def clear_chat_history(project_id: Optional[str] = None, current_user = Depends(get_current_user), db = Depends(get_db)):
     if db is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Cơ sở dữ liệu chưa sẵn sàng")
         
-    await db.chat_messages.delete_many({"user_id": current_user["id"]})
-    return {"message": "Đã xóa toàn bộ lịch sử trò chuyện"}
+    query = await history_scope(db, current_user["id"], project_id)
+    await db.chat_messages.delete_many(query)
+    return {"message": "Đã xóa lịch sử trò chuyện"}

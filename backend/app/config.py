@@ -1,6 +1,6 @@
 import os
 from typing import Literal, List
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings
 
 PLACEHOLDER_SECRETS = {
@@ -19,8 +19,8 @@ class Settings(BaseSettings):
     SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
-    HF_TOKEN: str = ""
-    HF_MODEL: str = "Qwen/Qwen2.5-7B-Instruct"
+    GROQ_API_KEY: SecretStr = SecretStr("")
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_EMAIL: str = ""
@@ -48,10 +48,22 @@ class Settings(BaseSettings):
             if not self.FRONTEND_URL or "your_" in self.FRONTEND_URL:
                 raise ValueError("SECURITY ERROR: FRONTEND_URL must be configured in production.")
 
-            if not self.GOOGLE_CLIENT_ID or "your_google_client_id" in self.GOOGLE_CLIENT_ID:
+            if not self.google_client_id:
                 raise ValueError("SECURITY ERROR: GOOGLE_CLIENT_ID must be configured in production.")
 
         return self
+
+    @property
+    def groq_enabled(self) -> bool:
+        key = self.GROQ_API_KEY.get_secret_value().strip()
+        return bool(key and not key.startswith("your_") and self.GROQ_MODEL.strip())
+
+    @property
+    def google_client_id(self) -> str | None:
+        client_id = self.GOOGLE_CLIENT_ID.strip()
+        if client_id.endswith(".apps.googleusercontent.com") and "your_google_client_id" not in client_id:
+            return client_id
+        return None
 
     def get_cors_origins(self) -> List[str]:
         origins = set()

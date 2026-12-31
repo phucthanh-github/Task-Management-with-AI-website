@@ -1,29 +1,25 @@
 import logging
 from fastapi import FastAPI, Depends, HTTPException, status, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
-from datetime import datetime
 from bson import ObjectId
-from typing import List, Optional
 
 from slowapi.errors import RateLimitExceeded
 from pymongo.errors import DuplicateKeyError
-
-from google.oauth2 import id_token
-from google.auth.transport import requests as google_requests
 
 from .config import settings
 from .limiter import limiter
 from .database import connect_to_mongo, close_mongo_connection, get_db
 from .utils import utc_now
 from .models import (
-    UserRegister, UserLogin, UserResponse, Token, serialize_doc, serialize_list
+    UserRegister, UserLogin, UserResponse, Token, serialize_doc, LEGACY_GOOGLE_PLACEHOLDER
 )
 from .auth import get_password_hash, verify_password, create_access_token, get_current_user
 from .scheduler import start_scheduler, shutdown_scheduler
+from .routers.google import router as google_router
 from .routers.todos import router as todos_router
 from .routers.chat import router as chat_router
+from .routers.projects import router as projects_router
 
 # Logging Configuration with Credential Redaction
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -32,8 +28,10 @@ logger = logging.getLogger("todolist_api")
 app = FastAPI(title="To Do List AI Assistant", version="1.0.0")
 app.state.limiter = limiter
 
+app.include_router(google_router)
 app.include_router(todos_router)
 app.include_router(chat_router)
+app.include_router(projects_router)
 
 
 @app.exception_handler(RateLimitExceeded)
@@ -97,7 +95,7 @@ async def register_user(request: Request, user_in: UserRegister, db = Depends(ge
     if existing_user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Tài khoản Gmail này đã được đăng ký trước đó."
+            detail="Địa chỉ email này đã được đăng ký trước đó."
         )
         
     hashed_password = get_password_hash(user_in.password)
@@ -112,7 +110,7 @@ async def register_user(request: Request, user_in: UserRegister, db = Depends(ge
     except DuplicateKeyError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Tài khoản Gmail này đã được đăng ký trước đó."
+            detail="Địa chỉ email này đã được đăng ký trước đó."
         )
     created_user = await db.users.find_one({"_id": result.inserted_id})
     return serialize_doc(created_user)
@@ -125,7 +123,9 @@ async def login_user(request: Request, user_in: UserLogin, db = Depends(get_db))
         
     # Check user email
     user = await db.users.find_one({"email": user_in.email})
-    if not user or not verify_password(user_in.password, user["hashed_password"]):
+    if (not user or not user.get("hashed_password")
+            or user_in.password == LEGACY_GOOGLE_PLACEHOLDER
+            or not verify_password(user_in.password, user["hashed_password"])):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Email hoặc mật khẩu không chính xác."
@@ -138,31 +138,14 @@ async def login_user(request: Request, user_in: UserLogin, db = Depends(get_db))
 async def get_me(current_user = Depends(get_current_user), db = Depends(get_db)):
     if db is None:
         raise HTTPException(status_code=503, detail="Cơ sở dữ liệu chưa sẵn sàng")
-    user_doc = await db.users.find_one({"_id": ObjectId(current_user["id"])})
-    has_token = bool(user_doc.get("hf_token")) if user_doc else False
     return {
         **current_user,
-        "has_hf_token": has_token
+        "has_hf_token": bool(current_user.get("hf_token")),
+        "groq_model": settings.GROQ_MODEL if settings.groq_enabled else None,
     }
 
-class HFTokenPayload(BaseModel):
-    hf_token: str
 
-@app.put("/api/users/hf-token")
-async def update_hf_token(payload: HFTokenPayload, current_user = Depends(get_current_user), db = Depends(get_db)):
-    if db is None:
-        raise HTTPException(status_code=503, detail="Cơ sở dữ liệu chưa sẵn sàng")
-    
-    token_val = payload.hf_token.strip()
-    if not token_val:
-        raise HTTPException(status_code=400, detail="Token không được để trống")
-        
-    await db.users.update_one(
-        {"_id": ObjectId(current_user["id"])},
-        {"$set": {"hf_token": token_val}}
-    )
-    return {"message": "Đã cập nhật Hugging Face Token thành công"}
-
+# Existing users can remove a previously saved token. It is never used for chat.
 @app.delete("/api/users/hf-token")
 async def delete_hf_token(current_user = Depends(get_current_user), db = Depends(get_db)):
     if db is None:
@@ -173,81 +156,3 @@ async def delete_hf_token(current_user = Depends(get_current_user), db = Depends
         {"$unset": {"hf_token": ""}}
     )
     return {"message": "Đã xóa Hugging Face Token"}
-
-class GoogleTokenPayload(BaseModel):
-    token: str
-
-@app.post("/api/auth/google-login", response_model=Token)
-@limiter.limit(settings.RATE_LIMIT_AUTH)
-async def google_login(request: Request, payload: GoogleTokenPayload, db = Depends(get_db)):
-    if db is None:
-        raise HTTPException(status_code=503, detail="Cơ sở dữ liệu chưa sẵn sàng")
-        
-    google_token = payload.token.strip()
-    if not google_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Mã xác thực Google ID Token không được để trống."
-        )
-    
-    # 1. Verify Google token using official google-auth library
-    try:
-        req = google_requests.Request()
-        target_aud = settings.GOOGLE_CLIENT_ID if settings.GOOGLE_CLIENT_ID and "your_google_client_id" not in settings.GOOGLE_CLIENT_ID else None
-        
-        google_info = id_token.verify_oauth2_token(google_token, req, audience=target_aud)
-        
-        # Verify issuer
-        iss = google_info.get("iss", "")
-        if iss not in ["accounts.google.com", "https://accounts.google.com"]:
-            raise ValueError(f"Invalid Google token issuer: {iss}")
-            
-        # Verify email_verified status
-        email_verified = google_info.get("email_verified")
-        if email_verified is not True and email_verified != "true":
-            raise ValueError("Google email not verified")
-            
-    except Exception as exc:
-        logger.warning(f"[Google Auth Verification Error]: {exc.__class__.__name__}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Mã xác thực Google ID Token không hợp lệ hoặc đã bị từ chối."
-        )
-        
-    email = google_info.get("email")
-    if not email:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Không tìm thấy email từ mã Google trả về."
-        )
-        
-    email = email.lower().strip()
-    if not email.endswith("@gmail.com"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Chỉ chấp nhận tài khoản Gmail (@gmail.com)."
-        )
-        
-    # 2. Check if user already exists. If not, auto register them
-    user = await db.users.find_one({"email": email})
-    if not user:
-        new_user = {
-            "email": email,
-            "hashed_password": get_password_hash("google_signed_in_oauth_account"),
-            "created_at": utc_now()
-        }
-        try:
-            await db.users.insert_one(new_user)
-            logger.info(f"[Google Auth] Registered new user from Google Sign-In: {email}")
-        except DuplicateKeyError:
-            logger.info(f"[Google Auth] Concurrent registration caught DuplicateKeyError for email: {email}")
-        user = await db.users.find_one({"email": email})
-    else:
-        logger.info(f"[Google Auth] Logged in existing user from Google Sign-In: {email}")
-        
-    # 3. Create app JWT access token
-    access_token = create_access_token(data={"sub": user["email"]})
-    return {"access_token": access_token, "token_type": "bearer"}
-
-
-

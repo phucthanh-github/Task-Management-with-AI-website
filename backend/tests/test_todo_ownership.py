@@ -8,6 +8,7 @@ from app.auth import get_current_user
 from app.database import get_db
 from app.main import app
 from app.services.todo_service import TodoService
+from app.models import TodoUpdate
 
 from app.utils import utc_now
 
@@ -116,11 +117,7 @@ async def test_update_todo_service_verifies_user_id_in_read_and_update_queries()
     })
     mock_db.todos.update_one = AsyncMock(return_value=MagicMock(matched_count=1))
     
-    mock_update_payload = MagicMock()
-    mock_update_payload.title = "New Title"
-    mock_update_payload.description = None
-    mock_update_payload.status = None
-    mock_update_payload.deadline = None
+    mock_update_payload = TodoUpdate(title="New Title")
 
     await TodoService.update_todo(mock_db, USER_B_ID, TODO_B_ID, mock_update_payload)
 
