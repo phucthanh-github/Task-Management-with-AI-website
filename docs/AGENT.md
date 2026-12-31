@@ -15,9 +15,9 @@
 
 | Chức năng | Hành vi hiện tại | Cấu hình và lưu ý |
 | --- | --- | --- |
-| Google Sign-In | Đăng nhập và đăng ký chấp nhận email Google đã xác minh, kể cả tên miền trường học và công ty. Đăng ký bằng mật khẩu và lời mời cũng dùng chung kiểu `AccountEmail`. | Chỉ đặt `GOOGLE_CLIENT_ID` trong `backend/.env`. Giao diện lấy mã công khai từ API. Không cần `VITE_GOOGLE_CLIENT_ID` hay Client Secret. Xem [cách đăng ký origin](../README.md#đăng-nhập-và-đăng-ký-bằng-google). |
+| Google Sign-In | Đăng nhập và đăng ký chấp nhận email Google đã xác minh, kể cả tên miền trường học và công ty. Đăng ký bằng mật khẩu và lời mời cũng dùng chung kiểu `AccountEmail`. | Chỉ đặt `GOOGLE_CLIENT_ID` trong `backend/.env`. Giao diện lấy mã công khai từ API. Không cần `VITE_GOOGLE_CLIENT_ID` hay Client Secret. Xem [cách đăng ký origin](HUONG_DAN.md#đăng-nhập-và-đăng-ký-bằng-google). |
 | Lời mời | `POST /projects/{project_id}/members` gửi email. Người nhận chưa có quyền xem dự án hoặc nhận việc cho đến khi xác nhận. Quản lý có thể thu hồi rồi mời lại. | Cấu hình `SMTP_HOST`, `SMTP_PORT`, `SMTP_EMAIL`, `SMTP_PASSWORD` và `FRONTEND_URL`. Nếu thiếu SMTP, API trả `503`. Nếu gửi thất bại, API trả `502` và gỡ lời mời vừa tạo. |
-| Nhắc hạn | Bộ lập lịch kiểm tra khi API khởi động và mỗi phút sau đó. Người phụ trách nhận thư khi còn tối đa 24 giờ, kể cả việc mới tạo trong khoảng này. Thư hiển thị giờ Việt Nam (UTC+7). | Giữ API chạy. Đổi hạn hoặc giao lại việc sẽ đặt lại cờ nhắc. Chỉ sửa tiêu đề hay gửi lại cùng hạn không làm phát sinh thư mới. Xem [cấu hình gửi thư](../README.md#gửi-lời-mời-và-nhắc-hạn-qua-email). |
+| Nhắc hạn | Bộ lập lịch kiểm tra khi API khởi động và mỗi phút sau đó. Người phụ trách nhận thư khi còn tối đa 24 giờ, kể cả việc mới tạo trong khoảng này. Thư hiển thị giờ Việt Nam (UTC+7). | Giữ API chạy. Đổi hạn hoặc giao lại việc sẽ đặt lại cờ nhắc. Chỉ sửa tiêu đề hay gửi lại cùng hạn không làm phát sinh thư mới. Xem [cấu hình gửi thư](HUONG_DAN.md#gửi-lời-mời-và-nhắc-hạn-qua-email). |
 | Trợ lý AI | Mọi tài khoản dùng chung `GROQ_API_KEY` trên máy chủ. Mô hình mặc định là `openai/gpt-oss-120b`. Không có khóa thì vẫn dùng được lệnh nhanh. | Không đưa khóa vào biến `VITE_*`, phản hồi API, lịch sử hay trạng thái LangGraph. `HF_TOKEN`, `HF_MODEL` và token cá nhân cũ không còn được dùng. Đã bỏ `PUT /users/hf-token`. Người dùng vẫn có thể xóa token cũ trong **Thông tin trợ lý**. |
 
 Khởi động lại FastAPI sau khi sửa cấu hình. Khi kết nối MongoDB, ứng dụng kiểm tra các chỉ mục mới trên `users.google_sub`, `projects.invitations.digest` và `todos(status, deadline)`. Các thành viên hiện tại giữ nguyên quyền, không cần gửi lại lời mời. Công việc cá nhân cũ không cần chuyển đổi dữ liệu.
@@ -59,7 +59,7 @@ MongoDB dùng `ObjectId` cho `_id`. Hàm `serialize_doc` đổi `_id` thành `id
 
 ## Hợp đồng API dễ nhầm
 
-Các đường dẫn dưới đây có tiền tố `/api`. Sau đăng nhập, gửi `Authorization: Bearer <access_token>`. Xem [README tiếng Việt](../README.md) để lấy ví dụ JSON hoặc [Swagger UI](http://127.0.0.1:8000/docs) khi máy chủ đang chạy.
+Các đường dẫn dưới đây có tiền tố `/api`. Sau đăng nhập, gửi `Authorization: Bearer <access_token>`. Xem [hướng dẫn API](HUONG_DAN.md#tra-cứu-api) để lấy ví dụ JSON hoặc [Swagger UI](http://127.0.0.1:8000/docs) khi máy chủ đang chạy.
 
 | Yêu cầu | Hành vi |
 | --- | --- |
